@@ -38,8 +38,10 @@ export default function App() {
     <DragDrop><div className="flex h-full flex-col overflow-hidden bg-bg text-text">
       <TopBar />
       <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-[320px] flex-1 justify-center">
+          <SetBoard />
+        </div>
         <PlaylistPanel />
-        <SetBoard />
         <LibraryPanel />
       </div>
       <Toaster />

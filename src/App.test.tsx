@@ -7,14 +7,38 @@ import { useUiStore } from "@/store/ui";
 
 beforeEach(() => {
   useSetStore.setState({ setName: "Мой сет", sections: createDefaultSections() });
-  useUiStore.setState({ libraryPanelCollapsed: false, playlistPanelCollapsed: false });
+  useUiStore.setState({
+    libraryPanelCollapsed: false,
+    playlistPanelCollapsed: false,
+    libraryPanelWidth: 320,
+    playlistPanelWidth: 320,
+  });
+});
+
+it("показывает плейлист между сетом и библиотекой и меняет ширину панелей независимо", async () => {
+  render(<App />);
+  const set = screen.getByRole("main");
+  const playlist = screen.getByRole("complementary", { name: "Кастомный плейлист" });
+  const library = screen.getByRole("complementary", { name: "Библиотека" });
+  expect(set.compareDocumentPosition(playlist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(playlist.compareDocumentPosition(library) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  screen.getByRole("separator", { name: "Ширина панели «Кастомный плейлист»" }).focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(playlist).toHaveStyle({ flexBasis: "336px" });
+  expect(library).toHaveStyle({ flexBasis: "320px" });
+
+  screen.getByRole("separator", { name: "Ширина панели «Библиотека»" }).focus();
+  await userEvent.keyboard("{Home}");
+  expect(library).toHaveStyle({ flexBasis: "220px" });
+  expect(playlist).toHaveStyle({ flexBasis: "336px" });
 });
 
 describe.each([
-  ["левая", "Кастомный плейлист"],
-  ["правая", "Библиотека"],
-])("App: %s панель", (_side, title) => {
-  it("сворачивание: полоса с названием, центр на месте, фокус на новой кнопке", async () => {
+  ["Кастомный плейлист"],
+  ["Библиотека"],
+])("App: %s", (title) => {
+  it("сворачивание сохраняет сет и переносит фокус на новую кнопку", async () => {
     render(<App />);
     await userEvent.click(screen.getByRole("button", { name: `Свернуть панель «${title}»` }));
     const strip = screen.getByRole("button", { name: `Развернуть панель «${title}»` });

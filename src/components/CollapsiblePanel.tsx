@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "./icons";
+import { MAX_PANEL_WIDTH, MIN_PANEL_WIDTH } from "@/store/ui";
 
 interface Props {
   title: string;
@@ -8,13 +9,18 @@ interface Props {
   onToggle: () => void;
   children: ReactNode;
   headerActions?: ReactNode;
+  resize?: { width: number; onResize: (width: number) => void };
 }
 
-export function CollapsiblePanel({ title, side, collapsed, onToggle, children, headerActions }: Props) {
+export function CollapsiblePanel({ title, side, collapsed, onToggle, children, headerActions, resize }: Props) {
   const borderSide = side === "left" ? "border-r" : "border-l";
+  const panelId = useId();
   const stripRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const drag = useRef<AbortController | null>(null);
+
+  useEffect(() => () => drag.current?.abort(), []);
 
   // Кнопка-переключатель при смене состояния заменяется другой — переносим на неё фокус,
   // но только если переключение инициировано кнопкой (а не внешним состоянием).
@@ -49,9 +55,57 @@ export function CollapsiblePanel({ title, side, collapsed, onToggle, children, h
 
   return (
     <aside
+      id={panelId}
       aria-label={title}
-      className={`flex h-full shrink-0 flex-col bg-panel ${borderSide} border-border ${collapsed ? "w-9" : "w-80"}`}
+      className={`relative flex h-full flex-col bg-panel ${borderSide} border-border ${
+        collapsed ? "w-9 shrink-0" : resize ? "min-w-[220px] shrink" : "w-80 shrink-0"
+      }`}
+      style={!collapsed && resize ? { flexBasis: resize.width } : undefined}
     >
+      {/* eslint-disable jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- Фокусируемый разделитель меняет ширину по шаблону ARIA Window Splitter. */}
+      {!collapsed && resize && (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-label={`Ширина панели «${title}»`}
+          aria-controls={panelId}
+          aria-orientation="vertical"
+          aria-valuemin={MIN_PANEL_WIDTH}
+          aria-valuemax={MAX_PANEL_WIDTH}
+          aria-valuenow={resize.width}
+          className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none hover:bg-accent/40 focus-visible:bg-accent/60"
+          onPointerDown={(event) => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            event.preventDefault();
+            const width = event.currentTarget.parentElement?.getBoundingClientRect().width || resize.width;
+            const { pointerId, clientX } = event;
+            drag.current?.abort();
+            const controller = new AbortController();
+            drag.current = controller;
+            const { signal } = controller;
+            const stop = () => controller.abort();
+            const stopPointer = (end: PointerEvent) => { if (end.pointerId === pointerId) stop(); };
+            window.addEventListener("pointermove", (move) => {
+              if (move.pointerId === pointerId) resize.onResize(width + clientX - move.clientX);
+            }, { signal });
+            window.addEventListener("pointerup", stopPointer, { signal });
+            window.addEventListener("pointercancel", stopPointer, { signal });
+            window.addEventListener("blur", stop, { signal, once: true });
+          }}
+          onKeyDown={(event) => {
+            const width = event.currentTarget.parentElement?.getBoundingClientRect().width || resize.width;
+            switch (event.key) {
+              case "ArrowLeft": resize.onResize(width + 16); break;
+              case "ArrowRight": resize.onResize(width - 16); break;
+              case "Home": resize.onResize(MIN_PANEL_WIDTH); break;
+              case "End": resize.onResize(MAX_PANEL_WIDTH); break;
+              default: return;
+            }
+            event.preventDefault();
+          }}
+        />
+      )}
+      {/* eslint-enable jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex */}
       {collapsed ? (
         <button
           ref={stripRef}

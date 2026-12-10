@@ -10,11 +10,13 @@ import { useUiStore } from "@/store/ui";
 export function PlaylistPanel() {
   const collapsed = useUiStore((s) => s.playlistPanelCollapsed);
   const toggle = useUiStore((s) => s.togglePlaylistPanel);
+  const width = useUiStore((s) => s.playlistPanelWidth);
+  const resize = useUiStore((s) => s.setPlaylistPanelWidth);
   const entries = usePlaylistStore((s) => s.entries);
   const highlighted = usePlaylistStore((s) => s.highlighted);
   const remove = usePlaylistStore((s) => s.remove);
   const tracks = useTracksStore((s) => s.tracks);
-  return <CollapsiblePanel title="Кастомный плейлист" side="left" collapsed={collapsed} onToggle={toggle}>
+  return <CollapsiblePanel title="Кастомный плейлист" side="right" collapsed={collapsed} onToggle={toggle} resize={{ width, onResize: resize }}>
     <DropZone id="playlist" data={{ kind: "playlist" }} className="min-h-full">
       <WaveformWidthProvider>
         {entries.length === 0 && <p className="p-4 text-xs text-muted">Перетащите сюда треки из библиотеки или файлы из Finder/Explorer</p>}

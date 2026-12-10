@@ -7,7 +7,7 @@ import { useSetStore } from "@/store/set";
 import { useSettingsStore } from "@/store/settings";
 import { pushToast } from "@/store/toasts";
 import { useTracksStore } from "@/store/tracks";
-import { useUiStore } from "@/store/ui";
+import { panelWidth, useUiStore } from "@/store/ui";
 
 const SAVE_DELAY_MS = 1000;
 
@@ -20,7 +20,7 @@ function referencedIds() {
 function snapshot(createdAt: string): Session {
   useTracksStore.getState().flushTracks();
   const { root, expandedFolders } = useLibraryStore.getState();
-  const { libraryPanelCollapsed, playlistPanelCollapsed } = useUiStore.getState();
+  const { libraryPanelCollapsed, playlistPanelCollapsed, libraryPanelWidth, playlistPanelWidth } = useUiStore.getState();
   const { setName, sections } = useSetStore.getState();
   const { audioDevice, exportStructure } = useSettingsStore.getState();
   const { tracks } = useTracksStore.getState();
@@ -36,7 +36,7 @@ function snapshot(createdAt: string): Session {
     tracks: Object.fromEntries(referenced),
     customPlaylist: usePlaylistStore.getState().entries,
     sections,
-    ui: { libraryPanelCollapsed, playlistPanelCollapsed, expandedFolders },
+    ui: { libraryPanelCollapsed, playlistPanelCollapsed, libraryPanelWidth, playlistPanelWidth, expandedFolders },
     settings: { volume: usePlayerStore.getState().volume, audioDevice, exportStructure },
   };
 }
@@ -51,6 +51,8 @@ function restore({ session, notice, readOnly }: SessionLoad) {
   useUiStore.setState({
     libraryPanelCollapsed: session.ui.libraryPanelCollapsed,
     playlistPanelCollapsed: session.ui.playlistPanelCollapsed,
+    libraryPanelWidth: panelWidth(session.ui.libraryPanelWidth),
+    playlistPanelWidth: panelWidth(session.ui.playlistPanelWidth),
   });
   useLibraryStore.setState({
     root: session.libraryRoot,

@@ -4,6 +4,7 @@ import { initializeSession } from "@/lib/session";
 import { createDefaultSections, useSetStore } from "@/store/set";
 import { useTracksStore } from "@/store/tracks";
 import { useToastsStore } from "@/store/toasts";
+import { useUiStore } from "@/store/ui";
 import { makeTrack } from "@/test/factories";
 
 vi.mock("@/ipc", () => ({
@@ -31,7 +32,7 @@ describe("сохранение сессии", () => {
       tracks: { [trackId]: makeTrack(trackId) },
       customPlaylist: [{ entryId: "candidate", trackId }],
       sections: createDefaultSections(),
-      ui: { libraryPanelCollapsed: false, playlistPanelCollapsed: false, expandedFolders: [] },
+      ui: { libraryPanelCollapsed: false, playlistPanelCollapsed: false, libraryPanelWidth: 410, playlistPanelWidth: null, expandedFolders: [] },
       settings: { volume: null, audioDevice: null, exportStructure: "both" },
     };
     vi.mocked(commands.sessionLoad).mockResolvedValue({
@@ -49,6 +50,7 @@ describe("сохранение сессии", () => {
     vi.mocked(events.sessionCloseRequested.listen).mockResolvedValue(() => undefined);
 
     await initializeSession();
+    expect(useUiStore.getState()).toMatchObject({ libraryPanelWidth: 410, playlistPanelWidth: 320 });
     const listener = vi.mocked(events.sessionCloseRequested.listen).mock.calls[0]?.[0];
     expect(listener).toBeDefined();
     expect(useSetStore.getState().setName).toBe("Сет");
@@ -62,14 +64,23 @@ describe("сохранение сессии", () => {
     );
 
     useSetStore.getState().setSetName("Итоговое название");
+    useUiStore.getState().setPlaylistPanelWidth(460);
     listener?.({ event: "session:close-requested", id: 1, payload: null });
     expect(commands.sessionClose).not.toHaveBeenCalled();
     finishWrite();
     await vi.advanceTimersByTimeAsync(1000);
     expect(commands.sessionSave).toHaveBeenCalledTimes(1);
     expect(commands.sessionClose).toHaveBeenCalledWith(
-      expect.objectContaining({ createdAt: session.createdAt, setName: "Итоговое название", tracks: session.tracks }),
+      expect.objectContaining({
+        createdAt: session.createdAt,
+        setName: "Итоговое название",
+        tracks: session.tracks,
+      }),
     );
+    expect(vi.mocked(commands.sessionClose).mock.calls[0]?.[0]?.ui).toMatchObject({
+      libraryPanelWidth: 410,
+      playlistPanelWidth: 460,
+    });
     const action = useToastsStore.getState().toasts.find((toast) => toast.message.includes("Диск недоступен"))?.action;
     expect(action?.label).toBe("Закрыть без сохранения");
     action?.onClick();

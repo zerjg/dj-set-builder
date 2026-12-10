@@ -108,6 +108,8 @@ function Tree() {
 
 export function LibraryPanel() {
   const collapsed = useUiStore((s) => s.libraryPanelCollapsed);
+  const width = useUiStore((s) => s.libraryPanelWidth);
+  const resize = useUiStore((s) => s.setLibraryPanelWidth);
   const toggle = useUiStore((s) => s.toggleLibraryPanel);
   const root = useLibraryStore((s) => s.root);
   const tree = useLibraryStore((s) => s.tree);
@@ -201,7 +203,7 @@ export function LibraryPanel() {
   const bannerError = status !== "error" && error !== null && hasLibrary;
 
   return (
-    <CollapsiblePanel title="Библиотека" side="right" collapsed={collapsed} onToggle={toggle} headerActions={headerActions}>
+    <CollapsiblePanel title="Библиотека" side="right" collapsed={collapsed} onToggle={toggle} headerActions={headerActions} resize={{ width, onResize: resize }}>
       <div className="flex h-full flex-col">
         {root !== null && (
           <div className="shrink-0 truncate border-b border-border px-3 py-1 text-xs text-muted" title={root}>

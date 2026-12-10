@@ -29,6 +29,7 @@ export type {
   ExpandedPaths_Serialize as ExpandedPaths,
   ExportRequest_Deserialize as ExportRequest,
   ExportReport,
+  ExportFormat,
   Session_Deserialize as Session,
   SessionLoad_Serialize as SessionLoad,
   SessionSettings_Deserialize as SessionSettings,
