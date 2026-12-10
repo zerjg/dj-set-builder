@@ -80,10 +80,10 @@ fn regular_target(path: &Path) -> Result<bool, AppError> {
         Err(e) => Err(error(e.to_string())),
     }
 }
-fn render(tracks: &[&Track], copies: &BTreeMap<&str, String>) -> String {
+fn render<'a>(tracks: impl IntoIterator<Item = (&'a Track, &'a str)>) -> String {
     let nl = if cfg!(windows) { "\r\n" } else { "\n" };
     let mut out = format!("#EXTM3U{nl}");
-    for t in tracks {
+    for (t, playlist_path) in tracks {
         let title = t
             .title
             .as_deref()
@@ -103,14 +103,15 @@ fn render(tracks: &[&Track], copies: &BTreeMap<&str, String>) -> String {
             .duration
             .filter(|d| d.is_finite() && *d >= 0.0)
             .map_or(-1, |d| d.round() as i64);
-        let playlist_path = copies
-            .get(t.path.as_str())
-            .map_or(t.path.as_str(), String::as_str);
         out.push_str(&format!(
             "#EXTINF:{duration},{label}{nl}{playlist_path}{nl}"
         ));
     }
     out
+}
+
+fn render_original(tracks: &[&Track]) -> String {
+    render(tracks.iter().map(|&track| (track, track.path.as_str())))
 }
 
 fn short_component(name: &str) -> String {
@@ -143,15 +144,12 @@ fn export_with_tracks(
         .prefix(&format!("{name} - "))
         .tempdir_in(dir)
         .map_err(|e| error(format!("Не удалось создать папку экспорта: {e}")))?;
-    let mut copies = BTreeMap::new();
+    let mut copies = Vec::with_capacity(all.len());
     if !all.is_empty() {
         let tracks = package.path().join("Tracks");
         fs::create_dir(&tracks).map_err(|e| error(e.to_string()))?;
-        for track in all {
+        for (index, track) in all.iter().enumerate() {
             let source = Path::new(&track.path);
-            if copies.contains_key(track.path.as_str()) {
-                continue;
-            }
             let stem = short_component(
                 source
                     .file_stem()
@@ -162,32 +160,37 @@ fn export_with_tracks(
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or_default();
-            let file = format!("{:04} {stem}.{extension}", copies.len() + 1);
+            let file = format!("{:04} {stem}.{extension}", index + 1);
             File::open(source)
                 .and_then(|mut source| {
                     std::io::copy(&mut source, &mut File::create_new(tracks.join(&file))?)
                 })
                 .map_err(|e| error(format!("Не удалось скопировать {}: {e}", source.display())))?;
-            copies.insert(track.path.as_str(), format!("Tracks/{file}"));
+            copies.push(format!("Tracks/{file}"));
         }
     }
     let mut playlists = Vec::new();
     if matches!(structure, ExportStructure::Full | ExportStructure::Both) {
-        playlists.push(("Весь сет.m3u8".to_owned(), all));
+        playlists.push((
+            "Весь сет.m3u8".to_owned(),
+            render(all.iter().copied().zip(copies.iter().map(String::as_str))),
+        ));
     }
     if matches!(structure, ExportStructure::Sections | ExportStructure::Both) {
+        // Секции идут в том же порядке, что и записи общего плейлиста.
+        let mut paths = copies.iter().map(String::as_str);
         for (index, section, group) in groups {
             playlists.push((
                 format!("{} {}.m3u8", index + 1, short_component(&section.name)),
-                group,
+                render(group.iter().copied().zip(paths.by_ref())),
             ));
         }
     }
     let mut written = Vec::new();
-    for (file, tracks) in playlists {
+    for (file, content) in playlists {
         let path = package.path().join(file);
         File::create_new(&path)
-            .and_then(|mut file| file.write_all(render(tracks, &copies).as_bytes()))
+            .and_then(|mut file| file.write_all(content.as_bytes()))
             .map_err(|e| error(format!("Не удалось записать {}: {e}", path.display())))?;
         written.push(path.to_string_lossy().into_owned());
     }
@@ -288,10 +291,9 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
     if req.with_tracks {
         return export_with_tracks(&dir, &name, req.structure, &all, &groups, skipped);
     }
-    let copies = BTreeMap::new();
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     if matches!(req.structure, ExportStructure::Full | ExportStructure::Both) {
-        files.push((dir.join(format!("{name}.m3u8")), render(&all, &copies)));
+        files.push((dir.join(format!("{name}.m3u8")), render_original(&all)));
     }
     if matches!(
         req.structure,
@@ -313,7 +315,7 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
         for (index, section, group) in groups {
             files.push((
                 folder.join(format!("{} {}.m3u8", index + 1, clean_name(&section.name))),
-                render(&group, &copies),
+                render_original(&group),
             ));
         }
     }
@@ -470,6 +472,13 @@ mod tests {
         assert_eq!(result.skipped, 1);
         let content = fs::read_to_string(temp.path().join("Сет.m3u8")).unwrap();
         assert_eq!(content.matches("Артист - Название").count(), 2);
+        assert_eq!(
+            content
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .collect::<Vec<_>>(),
+            [req.tracks["a"].path.as_str(); 2],
+        );
         let report = export(req.clone(), None).unwrap();
         assert_eq!(report.conflicts.len(), 2);
         assert!(report.written.is_empty());
@@ -483,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_movable_bundle_and_copies_each_source_once() {
+    fn exports_movable_bundle_with_distinct_paths_for_repeated_entries() {
         let temp = tempfile::tempdir().unwrap();
         let mut req = fixture(temp.path());
         req.with_tracks = true;
@@ -500,37 +509,52 @@ mod tests {
             entry_id: "4".into(),
             track_id: "b".into(),
         });
+        req.sections.push(Section {
+            id: SectionId::Staccato,
+            name: "Staccato".into(),
+            color: "red".into(),
+            collapsed: false,
+            entries: vec![Entry {
+                entry_id: "5".into(),
+                track_id: "a".into(),
+            }],
+        });
 
         assert!(export(req.clone(), Some(req.directory.clone())).is_err());
         let report = export(req.clone(), None).unwrap();
-        assert_eq!(report.copied_tracks, 2);
+        assert_eq!(report.copied_tracks, 4);
         assert_eq!(report.skipped, 1);
-        assert_eq!(report.written.len(), 2);
+        assert_eq!(report.written.len(), 3);
         let path = Path::new(&report.written[0]);
         let package = path.parent().unwrap();
         let moved = temp.path().join("перенесённый сет");
         fs::rename(package, &moved).unwrap();
-        for playlist in report.written {
+        let paths = [
+            "Tracks/0001 музыка.mp3",
+            "Tracks/0002 музыка.mp3",
+            "Tracks/0003 музыка.mp3",
+            "Tracks/0004 музыка.mp3",
+        ];
+        let expected_paths = [&paths[..], &paths[..3], &paths[3..]];
+        for (playlist, expected) in report.written.iter().zip(expected_paths) {
             let content =
-                fs::read_to_string(moved.join(Path::new(&playlist).file_name().unwrap())).unwrap();
+                fs::read_to_string(moved.join(Path::new(playlist).file_name().unwrap())).unwrap();
             let entries: Vec<_> = content
                 .lines()
                 .filter(|line| !line.starts_with('#'))
                 .collect();
-            assert_eq!(
-                entries,
-                [
-                    "Tracks/0001 музыка.mp3",
-                    "Tracks/0001 музыка.mp3",
-                    "Tracks/0002 музыка.mp3"
-                ]
-            );
-            assert_eq!(fs::read(moved.join(entries[0])).unwrap(), b"test");
-            assert_eq!(fs::read(moved.join(entries[2])).unwrap(), b"other");
+            assert_eq!(entries, expected);
+        }
+        let expected_contents: [&[u8]; 4] = [b"test", b"test", b"other", b"test"];
+        for (path, content) in paths.into_iter().zip(expected_contents) {
+            assert_eq!(fs::read(moved.join(path)).unwrap(), content);
         }
         assert_eq!(fs::read(original).unwrap(), b"test");
         assert_eq!(fs::read(other).unwrap(), b"other");
-        assert_eq!(export(req, None).unwrap().copied_tracks, 2);
+        req.structure = ExportStructure::Sections;
+        let sections_only = export(req, None).unwrap();
+        assert_eq!(sections_only.copied_tracks, 4);
+        assert_eq!(sections_only.written.len(), 2);
     }
     #[test]
     fn forbids_library_and_nested_library_folder() {
