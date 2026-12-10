@@ -89,16 +89,25 @@ export async function initializeSession(): Promise<void> {
     }, SAVE_DELAY_MS);
   }
 
-  async function close() {
+  async function close(discard = false) {
     if (closing) return;
     closing = true;
     clearTimeout(timer);
     try {
       await saveInProgress;
-      await commands.sessionClose(writable ? snapshot(createdAt) : null);
+      await commands.sessionClose(writable && !discard ? snapshot(createdAt) : null);
     } catch (error) {
       closing = false;
-      report(error, "Не удалось сохранить сессию при закрытии");
+      if (discard) {
+        report(error, "Не удалось закрыть приложение");
+        return;
+      }
+      pushToast({
+        message: `Не удалось сохранить сессию при закрытии. ${errorMessage(error, "Запись не завершена.")}`,
+        kind: "error",
+        timeoutMs: 0,
+        action: { label: "Закрыть без сохранения", onClick: () => void close(true) },
+      });
     }
   }
 

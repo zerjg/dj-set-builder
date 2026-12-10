@@ -182,72 +182,82 @@ fn read(path: &Path) -> Result<ReadResult, AppError> {
     }
 }
 
+fn quarantine(files: &[&Path]) -> Result<(), AppError> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    for &file in files {
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session");
+        fs::rename(
+            file,
+            file.with_file_name(format!("{stem}.corrupt-{stamp}.json")),
+        )
+        .map_err(error)?;
+    }
+    Ok(())
+}
+
 fn load(path: &Path) -> Result<SessionLoad, AppError> {
-    let newer_backup = matches!(read(&backup_path(path))?, ReadResult::Newer);
-    let (mut session, mut notice, mut read_only) = match read(path)? {
-        ReadResult::Valid(s) => (Some(*s), None, false),
-        ReadResult::Newer => (
-            None,
-            Some("Сессия создана более новой версией приложения; сохранение отключено".into()),
+    let main = read(path)?;
+    if matches!(main, ReadResult::Newer) {
+        return Ok(SessionLoad {
+            session: None,
+            notice: Some(
+                "Сессия создана более новой версией приложения; сохранение отключено".into(),
+            ),
+            read_only: true,
+        });
+    }
+
+    let backup_path = backup_path(path);
+    let backup = read(&backup_path);
+    let newer_backup =
+        "Резервная копия создана более новой версией приложения; сохранение отключено";
+    let (mut session, notice, read_only) = match (main, backup) {
+        (ReadResult::Valid(s), Ok(ReadResult::Newer)) => {
+            (Some(*s), Some(newer_backup.into()), true)
+        }
+        (ReadResult::Valid(s), Ok(_)) => (Some(*s), None, false),
+        (ReadResult::Valid(s), Err(err)) => (
+            Some(*s),
+            Some(format!(
+                "Резервная копия недоступна; сохранение отключено: {}",
+                err.message
+            )),
             true,
         ),
-        ReadResult::Missing | ReadResult::Invalid => {
-            let main_invalid = matches!(read(path)?, ReadResult::Invalid);
-            match read(&backup_path(path))? {
-                ReadResult::Valid(s) => (
-                    Some(*s),
-                    Some("Сессия восстановлена из резервной копии".into()),
-                    false,
-                ),
-                ReadResult::Newer => (
+        (_, Ok(ReadResult::Valid(s))) => (
+            Some(*s),
+            Some("Сессия восстановлена из резервной копии".into()),
+            false,
+        ),
+        (_, Ok(ReadResult::Newer)) => (None, Some(newer_backup.into()), true),
+        (_, Err(err)) => return Err(err),
+        (main, Ok(backup)) => {
+            let files: Vec<_> = [(main, path), (backup, backup_path.as_path())]
+                .into_iter()
+                .filter_map(|(result, file)| matches!(result, ReadResult::Invalid).then_some(file))
+                .collect();
+            if files.is_empty() {
+                (None, None, false)
+            } else {
+                quarantine(&files)?;
+                (
                     None,
                     Some(
-                        "Резервная копия создана более новой версией; сохранение отключено".into(),
+                        "Не удалось восстановить повреждённую сессию; создана пустая сессия".into(),
                     ),
-                    true,
-                ),
-                other => {
-                    if main_invalid || matches!(other, ReadResult::Invalid) {
-                        // Сохраняем повреждённые файлы для диагностики и восстановления.
-                        let stamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis();
-                        for file in [path.to_path_buf(), backup_path(path)] {
-                            if matches!(read(&file)?, ReadResult::Invalid) {
-                                let stem = file
-                                    .file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("session");
-                                fs::rename(
-                                    &file,
-                                    file.with_file_name(format!("{stem}.corrupt-{stamp}.json")),
-                                )
-                                .map_err(error)?;
-                            }
-                        }
-                        (
-                            None,
-                            Some(
-                                "Сессия и резервная копия повреждены; создана пустая сессия".into(),
-                            ),
-                            false,
-                        )
-                    } else {
-                        (None, None, false)
-                    }
-                }
+                    false,
+                )
             }
         }
     };
-    if newer_backup {
-        read_only = true;
-        notice = Some(
-            "Резервная копия создана более новой версией приложения; сохранение отключено".into(),
-        );
-    }
-    if let Some(s) = &mut session {
-        for track in s.tracks.values_mut() {
+    if let Some(session) = &mut session {
+        for track in session.tracks.values_mut() {
             track.status = if Path::new(&track.path).is_file() {
                 TrackStatus::Ok
             } else {
@@ -279,6 +289,9 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 fn inside(path: &Path, root: &Path) -> bool {
+    if path::is_same_or_under(path, root) {
+        return true;
+    }
     let a = path::normalize_path(path);
     let b = path::normalize_path(root);
     let ra = resolved(&a);
@@ -534,6 +547,21 @@ mod tests {
         assert!(load(&file).unwrap().read_only);
         assert!(save(&file, &s).is_err());
         assert_eq!(fs::read(backup_path(&file)).unwrap(), b"{\"version\":99}");
+    }
+
+    #[test]
+    fn valid_main_survives_unreadable_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        let session = sample();
+        save(&file, &session).unwrap();
+        fs::create_dir(backup_path(&file)).unwrap();
+        let loaded = load(&file).unwrap();
+        assert_eq!(loaded.session.unwrap().set_name, session.set_name);
+        assert!(loaded.read_only);
+        assert!(loaded.notice.is_some());
+        assert!(save(&file, &session).is_err());
+        assert!(backup_path(&file).is_dir());
     }
 
     #[test]

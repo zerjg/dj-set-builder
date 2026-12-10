@@ -3,6 +3,7 @@ import { commands, events, type SessionLoad } from "@/ipc";
 import { initializeSession } from "@/lib/session";
 import { createDefaultSections, useSetStore } from "@/store/set";
 import { useTracksStore } from "@/store/tracks";
+import { useToastsStore } from "@/store/toasts";
 import { makeTrack } from "@/test/factories";
 
 vi.mock("@/ipc", () => ({
@@ -42,7 +43,9 @@ describe("сохранение сессии", () => {
     vi.mocked(commands.sessionSave).mockReturnValue(new Promise((resolve) => {
       finishWrite = () => resolve(null);
     }));
-    vi.mocked(commands.sessionClose).mockResolvedValue(null);
+    vi.mocked(commands.sessionClose)
+      .mockRejectedValueOnce(new Error("Диск недоступен"))
+      .mockResolvedValue(null);
     vi.mocked(events.sessionCloseRequested.listen).mockResolvedValue(() => undefined);
 
     await initializeSession();
@@ -67,5 +70,10 @@ describe("сохранение сессии", () => {
     expect(commands.sessionClose).toHaveBeenCalledWith(
       expect.objectContaining({ createdAt: session.createdAt, setName: "Итоговое название", tracks: session.tracks }),
     );
+    const action = useToastsStore.getState().toasts.find((toast) => toast.message.includes("Диск недоступен"))?.action;
+    expect(action?.label).toBe("Закрыть без сохранения");
+    action?.onClick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commands.sessionClose).toHaveBeenLastCalledWith(null);
   });
 });

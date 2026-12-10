@@ -1,4 +1,5 @@
 //! Экспорт M3U8 (EXP-01…07, EXP-10/11).
+use crate::library::path::is_same_or_under;
 use crate::model::{AppError, AppErrorCode, ExportStructure, Section, Track, TrackId, TrackStatus};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -146,23 +147,6 @@ fn resolve_root(root: &str) -> Result<PathBuf, AppError> {
         }
     }
 }
-fn inside(path: &Path, root: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        path.to_string_lossy().to_lowercase().starts_with(&format!(
-            "{}\\",
-            root.to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_lowercase()
-        )) || path
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&root.to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        path.starts_with(root)
-    }
-}
 fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportReport, AppError> {
     let dir = fs::canonicalize(&req.directory)
         .map_err(|e| error(format!("Не удалось открыть папку экспорта: {e}")))?;
@@ -174,7 +158,7 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
         .flatten()
         .map(|root| resolve_root(root))
         .collect::<Result<Vec<_>, _>>()?;
-    if roots.iter().any(|root| inside(&dir, root)) {
+    if roots.iter().any(|root| is_same_or_under(&dir, root)) {
         return Err(error("Нельзя сохранять в папку библиотеки"));
     }
     let name = clean_name(&req.set_name);
@@ -211,7 +195,7 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
     ) && !groups.is_empty()
     {
         let folder = dir.join(&name);
-        if roots.iter().any(|root| inside(&folder, root)) {
+        if roots.iter().any(|root| is_same_or_under(&folder, root)) {
             return Err(error("Нельзя сохранять в папку библиотеки"));
         }
         match fs::symlink_metadata(&folder) {

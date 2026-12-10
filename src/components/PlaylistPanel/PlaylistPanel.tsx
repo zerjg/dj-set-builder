@@ -22,6 +22,7 @@ export function PlaylistPanel() {
           <DropZone id={`playlist-insert:${entry.entryId}`} data={{ kind: "playlist", index }} className="border-t-2 border-transparent">
           <TrackRow id={entry.trackId} track={tracks[entry.trackId]} onRemove={() => remove(entry.entryId)} dragData={{ kind: "playlist", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
         </div>)}
+        {entries.length > 0 && <DropZone id="playlist-end" data={{ kind: "playlist" }} className="h-6 border-t-2 border-transparent" />}
       </WaveformWidthProvider>
     </DropZone>
   </CollapsiblePanel>;

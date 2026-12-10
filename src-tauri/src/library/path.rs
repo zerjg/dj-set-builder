@@ -97,6 +97,29 @@ pub fn path_to_id(path: &Path) -> Option<String> {
     normalize_path(path).to_str().map(str::to_owned)
 }
 
+/// Сравнивает каталог с реальными предками назначения. На APFS firmlink может
+/// давать разные канонические имена одного и того же каталога (NFR-06).
+pub(crate) fn is_same_or_under(path: &Path, root: &Path) -> bool {
+    let path = normalize_path(path);
+    let root = normalize_path(root);
+    #[cfg(windows)]
+    let lexical_match = path.ancestors().any(|ancestor| {
+        ancestor.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase()
+    });
+    #[cfg(not(windows))]
+    let lexical_match = path.starts_with(&root);
+
+    if lexical_match {
+        return true;
+    }
+    let Ok(library) = same_file::Handle::from_path(&root) else {
+        return false;
+    };
+    path.ancestors().any(|ancestor| {
+        same_file::Handle::from_path(ancestor).is_ok_and(|handle| handle == library)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +186,23 @@ mod tests {
             let link = dir.path().join("link");
             std::os::unix::fs::symlink(&target, &link).unwrap();
             assert_eq!(normalize_path(&link), link);
+        }
+
+        #[test]
+        fn recognizes_a_library_through_another_path_to_its_directory() {
+            let dir = tempfile::tempdir().unwrap();
+            let library = dir.path().join("Музыка");
+            let alias = dir.path().join("alias");
+            std::fs::create_dir(&library).unwrap();
+            std::os::unix::fs::symlink(&library, &alias).unwrap();
+            assert!(is_same_or_under(
+                &alias.join("новая-папка/сет.m3u8"),
+                &library
+            ));
+            assert!(!is_same_or_under(
+                &dir.path().join("соседняя-папка"),
+                &library
+            ));
         }
 
         #[test]

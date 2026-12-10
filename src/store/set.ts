@@ -1,3 +1,4 @@
+import { uuidV4 } from "@/lib/uuid";
 import { create } from "zustand";
 import { DEFAULT_SECTIONS } from "@/config/sections";
 import { defaultSetName, normalizeSetName } from "@/lib/setName";
@@ -29,7 +30,7 @@ export const useSetStore = create<SetState>()((set) => ({
   sections: createDefaultSections(),
   insertTracks: (section, ids, index) => set((s) => ({ sections: s.sections.map((x) => {
     if (x.id !== section) return x;
-    const entries = [...x.entries]; entries.splice(index ?? entries.length, 0, ...ids.map((trackId) => ({ entryId: crypto.randomUUID(), trackId })));
+    const entries = [...x.entries]; entries.splice(index ?? entries.length, 0, ...ids.map((trackId) => ({ entryId: uuidV4(), trackId })));
     return { ...x, entries };
   }) })),
   removeEntry: (entryId) => set((s) => ({ sections: s.sections.map((x) => ({ ...x, entries: x.entries.filter((e) => e.entryId !== entryId) })) })),

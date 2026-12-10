@@ -1,3 +1,4 @@
+import { uuidV4 } from "@/lib/uuid";
 import { create } from "zustand";
 import type { Entry, TrackId } from "@/types";
 
@@ -16,7 +17,7 @@ export const usePlaylistStore = create<PlaylistState>()((set) => ({
     let duplicate: string | null = null;
     for (const id of ids) {
       if (existing.has(id)) { duplicate = id; continue; }
-      existing.add(id); added.push({ entryId: crypto.randomUUID(), trackId: id });
+      existing.add(id); added.push({ entryId: uuidV4(), trackId: id });
     }
     if (duplicate) {
       const highlighted = duplicate;

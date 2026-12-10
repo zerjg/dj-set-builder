@@ -46,6 +46,14 @@ export function collectFileIds(tree: FolderNode): Set<TrackId> {
   return ids;
 }
 
+export function findFolder(tree: FolderNode, path: string): FolderNode | undefined {
+  if (tree.path === path) return tree;
+  for (const child of tree.folders) {
+    const found = findFolder(child, path);
+    if (found) return found;
+  }
+}
+
 /** Оставляет в `expanded` только пути папок, существующих в дереве; без изменений возвращает тот же массив. */
 export function pruneExpanded(expanded: readonly string[], tree: FolderNode): string[] {
   const paths = new Set<string>();
