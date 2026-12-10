@@ -54,3 +54,37 @@ export const VolumeIcon = (p: IconProps) => (
     <path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9" />
   </Icon>
 );
+export const GripIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <g fill="currentColor" stroke="none">
+      <circle cx="5.5" cy="3.5" r="1.1" />
+      <circle cx="10.5" cy="3.5" r="1.1" />
+      <circle cx="5.5" cy="8" r="1.1" />
+      <circle cx="10.5" cy="8" r="1.1" />
+      <circle cx="5.5" cy="12.5" r="1.1" />
+      <circle cx="10.5" cy="12.5" r="1.1" />
+    </g>
+  </Icon>
+);
+export const FolderIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" />
+  </Icon>
+);
+export const FolderOpenIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M1.5 12.5v-8a1 1 0 0 1 1-1h3.2l1.5 1.5h5.3a1 1 0 0 1 1 1v1.5" />
+    <path d="M1.5 12.5 3.2 7.5h11.3l-1.7 5z" />
+  </Icon>
+);
+export const RefreshIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" />
+    <path d="M13.5 2.5v3h-3" />
+  </Icon>
+);
+export const CloseIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m4 4 8 8M12 4l-8 8" />
+  </Icon>
+);

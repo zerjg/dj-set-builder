@@ -1,21 +1,161 @@
+import { memo, useMemo } from "react";
+import { Virtuoso } from "react-virtuoso";
 import { CollapsiblePanel } from "@/components/CollapsiblePanel";
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, RefreshIcon } from "@/components/icons";
+import { TrackRow } from "@/components/TrackRow";
+import { flattenTree, type Row } from "@/lib/tree";
+import { useLibraryStore } from "@/store/library";
+import { useTracksStore } from "@/store/tracks";
 import { useUiStore } from "@/store/ui";
+
+const INDENT_STEP = 16;
+const FOLDER_ROW_HEIGHT = 28;
+
+const HEADER_BTN =
+  "flex h-6 w-6 cursor-pointer items-center justify-center rounded text-muted hover:bg-panel-2 hover:text-text disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted";
+const PRIMARY_BTN = "cursor-pointer rounded border border-border bg-panel-2 px-3 py-1.5 text-sm text-text hover:border-accent";
+
+const FolderRow = memo(function FolderRow({
+  row,
+  onToggle,
+}: {
+  row: Extract<Row, { kind: "folder" }>;
+  onToggle: (path: string) => void;
+}) {
+  const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
+  const Folder = row.expanded ? FolderOpenIcon : FolderIcon;
+  return (
+    <button
+      type="button"
+      aria-expanded={row.expanded}
+      title={row.path}
+      onClick={() => onToggle(row.path)}
+      className="flex w-full cursor-pointer items-center gap-1.5 pr-2 text-left text-sm hover:bg-panel-2"
+      style={{ height: FOLDER_ROW_HEIGHT, paddingLeft: 8 + row.depth * INDENT_STEP }}
+    >
+      <Chevron className="h-3.5 w-3.5 shrink-0 text-muted" />
+      <Folder className="h-4 w-4 shrink-0 text-muted" />
+      <span className="min-w-0 flex-1 truncate">{row.name}</span>
+      <span className="shrink-0 text-xs tabular-nums text-muted">{row.trackCount}</span>
+    </button>
+  );
+});
+
+function LibraryTrackRow({ id, depth }: { id: string; depth: number }) {
+  const track = useTracksStore((s) => s.tracks[id]);
+  // Под шеврон и иконку папки родителя: трек выровнен с её именем.
+  return <TrackRow id={id} track={track} indent={depth * INDENT_STEP + 20} />;
+}
+
+function Tree() {
+  const tree = useLibraryStore((s) => s.tree);
+  const expandedFolders = useLibraryStore((s) => s.expandedFolders);
+  const toggleFolder = useLibraryStore((s) => s.toggleFolder);
+  const expanded = useMemo(() => new Set(expandedFolders), [expandedFolders]);
+  const rows = useMemo(() => (tree ? flattenTree(tree, expanded) : []), [tree, expanded]);
+
+  return (
+    <Virtuoso
+      data={rows}
+      style={{ height: "100%" }}
+      computeItemKey={(_, row) => (row.kind === "folder" ? `f:${row.path}` : `t:${row.id}`)}
+      itemContent={(_, row) =>
+        row.kind === "folder" ? (
+          <FolderRow row={row} onToggle={toggleFolder} />
+        ) : (
+          <LibraryTrackRow id={row.id} depth={row.depth} />
+        )
+      }
+    />
+  );
+}
 
 export function LibraryPanel() {
   const collapsed = useUiStore((s) => s.libraryPanelCollapsed);
   const toggle = useUiStore((s) => s.toggleLibraryPanel);
-  return (
-    <CollapsiblePanel title="Библиотека" side="right" collapsed={collapsed} onToggle={toggle}>
-      <div className="flex justify-center p-4">
-        {/* LIB-01 реализуется на этапе 2 */}
+  const root = useLibraryStore((s) => s.root);
+  const tree = useLibraryStore((s) => s.tree);
+  const status = useLibraryStore((s) => s.status);
+  const error = useLibraryStore((s) => s.error);
+  const chooseRoot = useLibraryStore((s) => s.chooseRoot);
+  const rescan = useLibraryStore((s) => s.rescan);
+
+  const scanning = status === "scanning";
+  const run = (p: Promise<void>) => {
+    p.catch((e: unknown) => console.error(e));
+  };
+
+  const headerActions = (
+    <>
+      <button
+        type="button"
+        onClick={() => run(chooseRoot())}
+        disabled={scanning}
+        aria-label="Сменить папку"
+        title="Сменить папку"
+        className={HEADER_BTN}
+      >
+        <FolderOpenIcon />
+      </button>
+      {root !== null && (
         <button
           type="button"
-          disabled
-          title="Этап 2"
-          className="rounded border border-border bg-panel-2 px-3 py-1.5 text-sm text-muted opacity-60"
+          onClick={() => run(rescan())}
+          disabled={scanning}
+          aria-label="Пересканировать"
+          title="Пересканировать"
+          className={HEADER_BTN}
         >
+          <RefreshIcon />
+        </button>
+      )}
+    </>
+  );
+
+  let body;
+  if (status === "error") {
+    body = (
+      <div role="alert" className="flex flex-col items-center gap-3 p-4 text-center text-sm">
+        <p className="text-text">{error}</p>
+        <button type="button" onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
+          Выбрать другую папку
+        </button>
+      </div>
+    );
+  } else if (root === null) {
+    body = (
+      <div className="flex justify-center p-4">
+        <button type="button" onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
           Выбрать папку с музыкой
         </button>
+      </div>
+    );
+  } else if (tree === null) {
+    body = (
+      <p role="status" className="p-4 text-center text-sm text-muted">
+        Сканирование…
+      </p>
+    );
+  } else if (tree.folders.length === 0 && tree.files.length === 0) {
+    body = <p className="p-4 text-center text-sm text-muted">В папке нет поддерживаемых аудиофайлов</p>;
+  } else {
+    body = <Tree />;
+  }
+
+  return (
+    <CollapsiblePanel title="Библиотека" side="right" collapsed={collapsed} onToggle={toggle} headerActions={headerActions}>
+      <div className="flex h-full flex-col">
+        {root !== null && (
+          <div className="shrink-0 truncate border-b border-border px-3 py-1 text-xs text-muted" title={root}>
+            {root}
+          </div>
+        )}
+        {scanning && tree !== null && (
+          <p role="status" className="shrink-0 px-3 py-1 text-xs text-muted">
+            Сканирование…
+          </p>
+        )}
+        <div className="min-h-0 flex-1">{body}</div>
       </div>
     </CollapsiblePanel>
   );

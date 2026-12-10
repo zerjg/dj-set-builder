@@ -17,8 +17,26 @@
 //!   изменений на диске (LIB-05). `added` — новые треки без тегов (теги придут через `library:meta`),
 //!   `removed` — id исчезнувших треков.
 
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
 use serde::Serialize;
 use specta::Type;
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use tauri_specta::Event;
+
+mod meta;
+mod natural;
+mod path;
+mod scan;
+mod state;
+mod watch;
+
+pub use state::LibraryState;
 
 use crate::model::{AppError, AppErrorCode, FolderNode, Track, TrackId};
 
@@ -52,13 +70,136 @@ pub struct LibraryChangedEvent {
     pub removed: Vec<TrackId>,
 }
 
+/// Задержка перед первым событием после возврата `scan_library`: UI принимает события только
+/// после того, как получил ответ команды и запомнил `scanId`.
+const EMIT_DELAY: Duration = Duration::from_millis(250);
+
 #[tauri::command]
-pub async fn pick_library_root(_app: tauri::AppHandle) -> Result<Option<String>, AppError> {
-    Err(AppError::new(AppErrorCode::Internal, "не реализовано"))
+pub async fn pick_library_root(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // Неблокирующий вариант: диалог открывается сам, результат приходит в колбэк.
+    app.dialog().file().pick_folder(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.map_err(|_| {
+        AppError::new(
+            AppErrorCode::Internal,
+            "Диалог выбора папки закрылся с ошибкой",
+        )
+    })?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let p = picked.into_path().map_err(|e| {
+        AppError::new(
+            AppErrorCode::Io,
+            format!("Не удалось получить путь к папке: {e}"),
+        )
+    })?;
+    path::path_to_id(&p).map(Some).ok_or_else(|| {
+        AppError::new(
+            AppErrorCode::Io,
+            "Путь к папке содержит символы, которые не удаётся обработать",
+        )
+    })
+}
+
+/// Запускает фоновую загрузку тегов. Первая пачка уходит не раньше `EMIT_DELAY`.
+fn spawn_meta(
+    app: &tauri::AppHandle,
+    scan_id: u32,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    tracks: Vec<Track>,
+) {
+    let state = app.state::<LibraryState>();
+    let Some(pool) = state.pool() else {
+        return;
+    };
+    if tracks.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let cancel = Arc::clone(cancel);
+    std::thread::spawn(move || {
+        std::thread::sleep(EMIT_DELAY);
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        meta::load_meta(&pool, tracks, &cancel, |batch| {
+            if let Err(e) = (LibraryMetaEvent {
+                scan_id,
+                tracks: batch,
+            })
+            .emit(&app)
+            {
+                eprintln!("[library] не удалось отправить library:meta: {e}");
+            }
+        });
+    });
 }
 
 #[tauri::command]
-pub async fn scan_library(_app: tauri::AppHandle, root: String) -> Result<LibraryScan, AppError> {
-    let _ = root;
-    Err(AppError::new(AppErrorCode::Internal, "не реализовано"))
+pub async fn scan_library(app: tauri::AppHandle, root: String) -> Result<LibraryScan, AppError> {
+    let (scan_id, cancel) = app.state::<LibraryState>().begin();
+    let root_for_task = root.clone();
+    let (root_norm, result) =
+        tauri::async_runtime::spawn_blocking(move || scan::scan_root_str(&root_for_task))
+            .await
+            .map_err(|e| {
+                AppError::new(
+                    AppErrorCode::Internal,
+                    format!("Сканирование прервано: {e}"),
+                )
+            })??;
+
+    let scan::ScanResult { tree, tracks, .. } = result;
+
+    if app.state::<LibraryState>().is_current(scan_id) {
+        spawn_meta(&app, scan_id, &cancel, tracks.clone());
+
+        let initial: HashSet<TrackId> = tracks.iter().map(|t| t.id.clone()).collect();
+        let app2 = app.clone();
+        let cancel2 = Arc::clone(&cancel);
+        let ready_at = std::time::Instant::now() + EMIT_DELAY;
+        let watcher = watch::start_watch(
+            Path::new(&root_norm),
+            initial,
+            Arc::clone(&cancel),
+            move |change| {
+                let wait = ready_at.saturating_duration_since(std::time::Instant::now());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+                if cancel2.load(Ordering::Relaxed) {
+                    return;
+                }
+                let watch::Change {
+                    tree,
+                    added,
+                    removed,
+                } = change;
+                let ev = LibraryChangedEvent {
+                    scan_id,
+                    tree,
+                    added: added.clone(),
+                    removed,
+                };
+                if let Err(e) = ev.emit(&app2) {
+                    eprintln!("[library] не удалось отправить library:changed: {e}");
+                }
+                spawn_meta(&app2, scan_id, &cancel2, added);
+            },
+        );
+        match watcher {
+            Ok(w) => app.state::<LibraryState>().set_watcher(scan_id, w),
+            Err(e) => eprintln!("[library] слежение не запущено: {e}"),
+        }
+    }
+
+    Ok(LibraryScan {
+        scan_id,
+        root: root_norm,
+        tree,
+        tracks,
+    })
 }

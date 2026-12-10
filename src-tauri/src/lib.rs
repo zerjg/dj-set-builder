@@ -54,6 +54,7 @@ pub fn run() {
         )
         // Понадобится команде `pick_library_root` на этапе 2 (SPEC §8.2).
         .plugin(tauri_plugin_dialog::init())
+        .manage(library::LibraryState::new())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;

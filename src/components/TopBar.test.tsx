@@ -139,3 +139,23 @@ describe("TopBar", () => {
     }
   });
 });
+
+describe("TopBar: Σ по реестру треков", () => {
+  it("суммирует длительности записей сета", async () => {
+    const { useTracksStore } = await import("@/store/tracks");
+    useTracksStore.setState({
+      tracks: {
+        a: { id: "a", path: "a", size: 0, mtime: 0, source: "library", title: null, artist: null, duration: 90, bpm: null, key: null, status: "ok" },
+      },
+    });
+    const sections = createDefaultSections();
+    sections[0]!.entries = [
+      { entryId: "1", trackId: "a" },
+      { entryId: "2", trackId: "a" },
+    ];
+    useSetStore.setState({ sections });
+    render(<TopBar />);
+    expect(screen.getByText("3:00")).toBeInTheDocument();
+    useTracksStore.setState({ tracks: {} });
+  });
+});
