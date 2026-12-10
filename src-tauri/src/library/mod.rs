@@ -191,10 +191,12 @@ fn begin_scan(
     state: &LibraryState,
     root: &str,
     scan_id: u32,
+    validate_session_path: impl FnOnce(&std::path::Path) -> Result<(), AppError>,
 ) -> Result<(PathBuf, Arc<AtomicBool>), AppError> {
     state.check_fresh(scan_id)?;
     let norm = path::normalize_path(std::path::Path::new(root));
     scan::check_root(&norm)?;
+    validate_session_path(&norm)?;
     let cancel = state.accept(scan_id, norm.to_str().map(str::to_owned))?;
     Ok((norm, cancel))
 }
@@ -214,7 +216,12 @@ pub async fn scan_library(
 ) -> Result<LibraryScan, AppError> {
     let app_for_begin = app.clone();
     let (norm, cancel) = tauri::async_runtime::spawn_blocking(move || {
-        begin_scan(&app_for_begin.state::<LibraryState>(), &root, scan_id)
+        begin_scan(
+            &app_for_begin.state::<LibraryState>(),
+            &root,
+            scan_id,
+            |root| crate::session::check_library_root(&app_for_begin, root),
+        )
     })
     .await
     .map_err(join_error)??;
@@ -268,15 +275,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let state = LibraryState::new();
-        let (_, cancel1) = begin_scan(&state, &root, 1).unwrap();
+        let (_, cancel1) = begin_scan(&state, &root, 1, |_| Ok(())).unwrap();
 
         // Несуществующий корень и файл вместо папки: ошибка, текущее состояние не тронуто.
         let missing = dir.path().join("nope").to_string_lossy().into_owned();
-        let e = begin_scan(&state, &missing, 2).unwrap_err();
+        let e = begin_scan(&state, &missing, 2, |_| Ok(())).unwrap_err();
         assert_eq!(e.code, AppErrorCode::NotFound);
         let file = dir.path().join("f.mp3");
         std::fs::write(&file, b"x").unwrap();
-        let e = begin_scan(&state, &file.to_string_lossy(), 2).unwrap_err();
+        let e = begin_scan(&state, &file.to_string_lossy(), 2, |_| Ok(())).unwrap_err();
         assert_eq!(e.code, AppErrorCode::NotADirectory);
         assert!(
             !cancel1.load(Ordering::Relaxed),
@@ -285,9 +292,34 @@ mod tests {
         assert!(state.is_current(1));
 
         // Номер 2 не «сгорел»: успешный запрос с ним принимается и отменяет предыдущий.
-        let (_, cancel2) = begin_scan(&state, &root, 2).unwrap();
+        let (_, cancel2) = begin_scan(&state, &root, 2, |_| Ok(())).unwrap();
         assert!(cancel1.load(Ordering::Relaxed));
         assert!(!cancel2.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn root_containing_session_is_rejected_before_switching_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("Музыка");
+        std::fs::create_dir(&music).unwrap();
+        let session = dir.path().join("Данные").join("session.json");
+        let validate =
+            |root: &std::path::Path| crate::session::validate_library_root(&session, root);
+        let state = LibraryState::new();
+        let music = music.to_str().unwrap();
+        let (_, cancel) = begin_scan(&state, music, 1, validate).unwrap();
+
+        let err = begin_scan(&state, dir.path().to_str().unwrap(), 2, validate).unwrap_err();
+        assert_eq!(err.code, AppErrorCode::PermissionDenied);
+        assert!(err.message.contains("хранится файл сессии"));
+        assert!(state.is_current(1));
+        assert_eq!(
+            state.active_root(),
+            path::path_to_id(std::path::Path::new(music))
+        );
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(!session.exists());
+        assert!(begin_scan(&state, music, 2, validate).is_ok());
     }
 
     #[test]
@@ -295,12 +327,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let state = LibraryState::new();
-        let (_, c3) = begin_scan(&state, &root, 3).unwrap();
+        let (_, c3) = begin_scan(&state, &root, 3, |_| Ok(())).unwrap();
         // Устаревший запрос с несуществующим корнем получает Superseded, а не NotFound.
         for id in [3, 2] {
-            let e = begin_scan(&state, "/definitely/not/here", id).unwrap_err();
+            let e = begin_scan(&state, "/definitely/not/here", id, |_| Ok(())).unwrap_err();
             assert_eq!(e.code, AppErrorCode::Superseded);
-            let e = begin_scan(&state, &root, id).unwrap_err();
+            let e = begin_scan(&state, &root, id, |_| Ok(())).unwrap_err();
             assert_eq!(e.code, AppErrorCode::Superseded);
         }
         assert!(!c3.load(Ordering::Relaxed));

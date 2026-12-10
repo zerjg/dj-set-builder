@@ -110,6 +110,25 @@ fn cached_path(
     Ok(path)
 }
 
+pub(crate) fn check_library_root(app: &tauri::AppHandle, root: &Path) -> Result<(), AppError> {
+    let active_root = app.state::<crate::library::LibraryState>().active_root();
+    let file = cached_path(&app.state::<SessionState>(), app, active_root.as_deref())?;
+    validate_library_root(&file, root)
+}
+
+pub(crate) fn validate_library_root(file: &Path, root: &Path) -> Result<(), AppError> {
+    if inside(file, root) {
+        return Err(AppError::new(
+            AppErrorCode::PermissionDenied,
+            format!(
+                "Внутри выбранной папки хранится файл сессии ({}). Выберите другую папку с музыкой.",
+                file.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name("session.bak.json")
 }
@@ -217,7 +236,7 @@ fn load(path: &Path) -> Result<SessionLoad, AppError> {
     let backup = read(&backup_path);
     let newer_backup =
         "Резервная копия создана более новой версией приложения; сохранение отключено";
-    let (mut session, notice, read_only) = match (main, backup) {
+    let (mut session, mut notice, read_only) = match (main, backup) {
         (ReadResult::Valid(s), Ok(ReadResult::Newer)) => {
             (Some(*s), Some(newer_backup.into()), true)
         }
@@ -257,6 +276,19 @@ fn load(path: &Path) -> Result<SessionLoad, AppError> {
         }
     };
     if let Some(session) = &mut session {
+        if session
+            .library_root
+            .as_deref()
+            .is_some_and(|root| inside(path, Path::new(root)))
+        {
+            session.library_root = None;
+            session.ui.expanded_folders.clear();
+            let message = "Сохранённая папка библиотеки содержит файл сессии. Выберите другую папку с музыкой.";
+            notice = Some(match notice {
+                Some(previous) => format!("{previous} {message}"),
+                None => message.into(),
+            });
+        }
         for track in session.tracks.values_mut() {
             track.status = if Path::new(&track.path).is_file() {
                 TrackStatus::Ok
@@ -347,14 +379,7 @@ fn save(path: &Path, session: &Session) -> Result<(), AppError> {
                 "сессия создана более новой версией; запись запрещена",
             ))
         }
-        ReadResult::Valid(old) => {
-            if old
-                .library_root
-                .as_deref()
-                .is_some_and(|root| inside(path, Path::new(root)))
-            {
-                return Err(error("файл сессии находится внутри библиотеки"));
-            }
+        ReadResult::Valid(_) => {
             let bytes = fs::read(path).map_err(error)?;
             atomic_write(&backup_path(path), &bytes)?;
         }
@@ -578,6 +603,33 @@ mod tests {
             track_id: "/missing.mp3".into(),
         });
         assert!(save(&file, &s).is_err());
+    }
+
+    #[test]
+    fn legacy_conflicting_root_is_cleared_and_session_can_be_saved_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        let mut previous = sample();
+        previous.library_root = Some(dir.path().to_string_lossy().into_owned());
+        previous.ui.expanded_folders = vec!["Раскрытая папка".into()];
+        let old_bytes = serde_json::to_vec(&previous).unwrap();
+        fs::write(&file, &old_bytes).unwrap();
+
+        let restored = load(&file).unwrap();
+        assert!(restored.notice.unwrap().contains("содержит файл сессии"));
+        assert!(!restored.read_only);
+        let mut session = restored.session.unwrap();
+        assert!(session.library_root.is_none());
+        assert!(session.ui.expanded_folders.is_empty());
+        assert_eq!(session.set_name, previous.set_name);
+
+        session.set_name = "Следующий сет".into();
+        save(&file, &session).unwrap();
+        assert_eq!(fs::read(backup_path(&file)).unwrap(), old_bytes);
+        assert_eq!(
+            load(&file).unwrap().session.unwrap().set_name,
+            session.set_name
+        );
     }
 
     #[test]
