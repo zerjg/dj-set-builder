@@ -1341,7 +1341,12 @@ mod tests {
         let res = ScanResult {
             tree,
             tracks: vec![track_of(&a, 1), track_of(&new_in, 1)],
-            unreadable: vec![root.join("fresh"), root.join("old")],
+            // Как у настоящего обхода: нормализованные пути (на Windows `/lib` получает букву
+            // текущего диска, D-17).
+            unreadable: vec![
+                normalize_path(&root.join("fresh")),
+                normalize_path(&root.join("old")),
+            ],
             unreadable_files: vec![],
         };
         let (d, now) = apply_scan(res, &known, &prev);
