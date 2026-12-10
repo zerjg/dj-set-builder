@@ -21,6 +21,12 @@ export const commands = {
 	playerSetVolume: (volume: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("player_set_volume", { volume }, options),
 	listAudioDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDevice[]>("list_audio_devices", undefined, options),
 	setAudioDevice: (name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_audio_device", { name }, options),
+	expandPaths: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExpandedPaths_Serialize>("expand_paths", { paths }, options),
+	sessionLoad: (options?: InvokeOptions) => __TAURI_INVOKE<SessionLoad_Serialize>("session_load", undefined, options),
+	sessionSave: (session: Session_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_save", { session }, options),
+	sessionClose: (session: Session_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { session }, options),
+	pickExportDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_export_directory", undefined, options),
+	exportSet: (req: ExportRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportReport>("export_set", { req }, options),
 };
 
 /** Events */
@@ -32,6 +38,7 @@ export const events = {
 	playerDeviceLost: makeEvent<DeviceLostEvent, DeviceLostEvent>("player:device-lost"),
 	playerEnded: makeEvent<PlayerEndedEvent, PlayerEndedEvent>("player:ended"),
 	playerState: makeEvent<PlayerStateEvent_Serialize, PlayerStateEvent_Deserialize>("player:state"),
+	sessionCloseRequested: makeEvent<SessionCloseRequested, SessionCloseRequested>("session:close-requested"),
 };
 
 /** Built-in Tauri events */
@@ -106,6 +113,53 @@ export type DeviceLostEvent = {
 	/**  Имя пропавшего устройства. */
 	name: string,
 };
+
+export type Entry = {
+	entryId: string,
+	trackId: string,
+};
+
+export type ExpandedPaths = ExpandedPaths_Serialize | ExpandedPaths_Deserialize;
+
+export type ExpandedPaths_Deserialize = {
+	tracks: Track_Deserialize[],
+	skipped: number,
+};
+
+export type ExpandedPaths_Serialize = {
+	tracks: Track_Serialize[],
+	skipped: number,
+};
+
+export type ExportReport = {
+	written: string[],
+	conflicts: string[],
+	skipped: number,
+};
+
+export type ExportRequest = ExportRequest_Serialize | ExportRequest_Deserialize;
+
+export type ExportRequest_Deserialize = {
+	directory: string,
+	libraryRoot?: string | null,
+	setName: string,
+	structure: ExportStructure,
+	sections: Section[],
+	tracks: { [key in string]: Track_Deserialize },
+	overwrite: boolean,
+};
+
+export type ExportRequest_Serialize = {
+	directory: string,
+	libraryRoot: string | null,
+	setName: string,
+	structure: ExportStructure,
+	sections: Section[],
+	tracks: { [key in string]: Track_Serialize },
+	overwrite: boolean,
+};
+
+export type ExportStructure = "full" | "sections" | "both";
 
 /**  Узел дерева библиотеки (SPEC §7, LIB-02). */
 export type FolderNode = {
@@ -231,6 +285,78 @@ export type PlayerStateEvent_Serialize = {
 	position: number | null,
 	/**  Длительность текущего трека из декодера, если известна. */
 	duration: number | null,
+};
+
+export type Section = {
+	id: SectionId,
+	name: string,
+	color: string,
+	collapsed: boolean,
+	entries: Entry[],
+};
+
+export type SectionId = "flowing" | "staccato" | "chaos" | "lyrical" | "stillness";
+
+export type Session = Session_Serialize | Session_Deserialize;
+
+export type SessionCloseRequested = null;
+
+export type SessionLoad = SessionLoad_Serialize | SessionLoad_Deserialize;
+
+export type SessionLoad_Deserialize = {
+	session?: Session_Deserialize | null,
+	notice?: string | null,
+	readOnly: boolean,
+};
+
+export type SessionLoad_Serialize = {
+	session: Session_Serialize | null,
+	notice: string | null,
+	readOnly: boolean,
+};
+
+export type SessionSettings = SessionSettings_Serialize | SessionSettings_Deserialize;
+
+export type SessionSettings_Deserialize = {
+	volume: number | null,
+	audioDevice?: string | null,
+	exportStructure: ExportStructure,
+};
+
+export type SessionSettings_Serialize = {
+	volume: number | null,
+	audioDevice: string | null,
+	exportStructure: ExportStructure,
+};
+
+export type SessionUi = {
+	libraryPanelCollapsed: boolean,
+	playlistPanelCollapsed: boolean,
+	expandedFolders: string[],
+};
+
+export type Session_Deserialize = {
+	version: number,
+	createdAt: string,
+	setName: string,
+	libraryRoot?: string | null,
+	tracks: { [key in string]: Track_Deserialize },
+	customPlaylist: Entry[],
+	sections: Section[],
+	ui: SessionUi,
+	settings: SessionSettings_Deserialize,
+};
+
+export type Session_Serialize = {
+	version: number,
+	createdAt: string,
+	setName: string,
+	libraryRoot: string | null,
+	tracks: { [key in string]: Track_Serialize },
+	customPlaylist: Entry[],
+	sections: Section[],
+	ui: SessionUi,
+	settings: SessionSettings_Serialize,
 };
 
 /**  Трек (SPEC §7). Необязательные поля в TS — `T | null` (D-17). */

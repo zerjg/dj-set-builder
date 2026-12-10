@@ -1,3 +1,4 @@
+import { DragDrop } from "@/components/DragDrop/DragDrop";
 import { useEffect } from "react";
 import { LibraryPanel } from "@/components/LibraryPanel/LibraryPanel";
 import { PlaylistPanel } from "@/components/PlaylistPanel/PlaylistPanel";
@@ -11,9 +12,16 @@ import { usePlayerStore } from "@/store/player";
 export default function App() {
   useEffect(() => {
     const { ready, dispose } = useLibraryStore.getState().init();
-    // Отказ подписки уже записан в стор (плашка/экран ошибки библиотеки).
-    ready.catch(() => undefined);
-    return dispose;
+    let active = true;
+    ready.then(() => {
+      if (!active) return;
+      const { root, tree, rescan } = useLibraryStore.getState();
+      if (root !== null && tree === null) return rescan();
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      dispose();
+    };
   }, []);
   useEffect(() => {
     const player = usePlayerStore.getState().init();
@@ -27,7 +35,7 @@ export default function App() {
     };
   }, []);
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-bg text-text">
+    <DragDrop><div className="flex h-full flex-col overflow-hidden bg-bg text-text">
       <TopBar />
       <div className="flex min-h-0 flex-1">
         <PlaylistPanel />
@@ -35,6 +43,6 @@ export default function App() {
         <LibraryPanel />
       </div>
       <Toaster />
-    </div>
+    </div></DragDrop>
   );
 }

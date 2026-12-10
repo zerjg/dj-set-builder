@@ -1,3 +1,5 @@
+import { usePlaylistStore } from "@/store/playlist";
+import { useSetStore } from "@/store/set";
 import { create } from "zustand";
 import { commands, events } from "@/ipc";
 import type { LibraryChangedEvent, LibraryMetaEvent, LibraryScan } from "@/ipc";
@@ -98,8 +100,7 @@ let activeInit: LibraryInit | null = null;
 
 export const useLibraryStore = create<LibraryState>()((set, get) => {
   const pruneRegistry = (tree: FolderNode) => {
-    // TODO этап 4: плейлист и сет
-    useTracksStore.getState().pruneLibrary(collectFileIds(tree), () => false);
+    useTracksStore.getState().pruneLibrary(collectFileIds(tree), (id) => usePlaylistStore.getState().entries.some((e) => e.trackId === id) || useSetStore.getState().sections.some((section) => section.entries.some((e) => e.trackId === id)));
   };
 
   /** LIB-04, NFR-02: фоновый расчёт пиков для всех треков дерева в порядке дерева. */
@@ -113,6 +114,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       const fresh = newTracksFromScan(useTracksStore.getState().tracks, evt.added);
       invalidate(fresh.map((t) => t.id));
       tracks.upsertTracks(fresh);
+      const existing = useTracksStore.getState().tracks;
+      tracks.upsertTracks(evt.added.flatMap((t) => (() => { const old = existing[t.id]; return old?.status === "missing" && !fresh.some((f) => f.id === t.id) ? [{ ...old, status: "ok" as const }] : []; })()));
+      tracks.upsertTracks(evt.removed.flatMap((id) => existing[id] ? [{ ...existing[id], status: "missing" as const }] : []));
     }
     set((s) => {
       // Ошибку снимает только восстановление корня (false → true) и только связанная с недоступностью.
@@ -139,6 +143,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     const fresh = newTracksFromScan(useTracksStore.getState().tracks, scan.tracks);
     invalidate(fresh.map((t) => t.id));
     tracks.upsertTracks(fresh);
+    const existing = useTracksStore.getState().tracks;
+    tracks.upsertTracks(scan.tracks.flatMap((t) => (() => { const old = existing[t.id]; return old?.status === "missing" && !fresh.some((f) => f.id === t.id) ? [{ ...old, status: "ok" as const }] : []; })()));
     tracks.flushTracks();
     set((s) => {
       const rootChanged = s.root !== null && s.root !== scan.root;

@@ -1,12 +1,29 @@
 import { CollapsiblePanel } from "@/components/CollapsiblePanel";
+import { DropZone } from "@/components/DragDrop/DragDrop";
+import { TrackRow } from "@/components/TrackRow";
+import { WaveformWidthProvider } from "@/components/WaveformWidthProvider";
+import { trackDisplayName } from "@/lib/trackDisplay";
+import { usePlaylistStore } from "@/store/playlist";
+import { useTracksStore } from "@/store/tracks";
 import { useUiStore } from "@/store/ui";
 
 export function PlaylistPanel() {
   const collapsed = useUiStore((s) => s.playlistPanelCollapsed);
   const toggle = useUiStore((s) => s.togglePlaylistPanel);
-  return (
-    <CollapsiblePanel title="Кастомный плейлист" side="left" collapsed={collapsed} onToggle={toggle}>
-      <p className="p-4 text-xs text-muted">Перетащите сюда треки из библиотеки или файлы из Finder/Explorer</p>
-    </CollapsiblePanel>
-  );
+  const entries = usePlaylistStore((s) => s.entries);
+  const highlighted = usePlaylistStore((s) => s.highlighted);
+  const remove = usePlaylistStore((s) => s.remove);
+  const tracks = useTracksStore((s) => s.tracks);
+  return <CollapsiblePanel title="Кастомный плейлист" side="left" collapsed={collapsed} onToggle={toggle}>
+    <DropZone id="playlist" data={{ kind: "playlist" }} className="min-h-full">
+      <WaveformWidthProvider>
+        {entries.length === 0 && <p className="p-4 text-xs text-muted">Перетащите сюда треки из библиотеки или файлы из Finder/Explorer</p>}
+        {entries.map((entry, index) => <div key={entry.entryId} className={highlighted === entry.trackId ? "bg-accent/30" : ""}>
+          <DropZone id={`playlist-insert:${entry.entryId}`} data={{ kind: "playlist", index }} className="border-t-2 border-transparent">
+          <TrackRow id={entry.trackId} track={tracks[entry.trackId]} onRemove={() => remove(entry.entryId)} dragData={{ kind: "playlist", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
+        </div>)}
+        {entries.length > 0 && <DropZone id="playlist-end" data={{ kind: "playlist" }} className="h-6 border-t-2 border-transparent" />}
+      </WaveformWidthProvider>
+    </DropZone>
+  </CollapsiblePanel>;
 }

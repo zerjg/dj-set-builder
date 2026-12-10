@@ -1,3 +1,5 @@
+import { DragHandle } from "@/components/DragDrop/DragDrop";
+import { trackDisplayName } from "@/lib/trackDisplay";
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from "react-virtuoso";
 import { CollapsiblePanel } from "@/components/CollapsiblePanel";
@@ -29,26 +31,33 @@ const FolderRow = memo(function FolderRow({
   const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
   const Folder = row.expanded ? FolderOpenIcon : FolderIcon;
   return (
+    <div className="flex items-center" style={{ paddingLeft: 8 + row.depth * INDENT_STEP }}>
+    <div className="w-5 shrink-0">
+      <DragHandle data={{ kind: "library", ids: [], folderPath: row.path, label: row.name }}>
+        <span aria-hidden="true">⠿</span>
+        <span className="sr-only">Перетащить папку</span>
+      </DragHandle>
+    </div>
     <button
       type="button"
       aria-expanded={row.expanded}
       title={row.path}
       onClick={() => onToggle(row.path)}
       className="flex w-full cursor-pointer items-center gap-1.5 pr-2 text-left text-sm hover:bg-panel-2"
-      style={{ height: FOLDER_ROW_HEIGHT, paddingLeft: 8 + row.depth * INDENT_STEP }}
+      style={{ height: FOLDER_ROW_HEIGHT }}
     >
       <Chevron className="h-3.5 w-3.5 shrink-0 text-muted" />
       <Folder className="h-4 w-4 shrink-0 text-muted" />
       <span className="min-w-0 flex-1 truncate">{row.name}</span>
       <span className="shrink-0 text-xs tabular-nums text-muted">{row.trackCount}</span>
-    </button>
+    </button></div>
   );
 });
 
 function LibraryTrackRow({ id, depth }: { id: string; depth: number }) {
   const track = useTracksStore((s) => s.tracks[id]);
   // Под шеврон и иконку папки родителя: трек выровнен с её именем.
-  return <TrackRow id={id} track={track} indent={depth * INDENT_STEP + 20} />;
+  return <TrackRow id={id} track={track} indent={depth * INDENT_STEP + 20} dragData={{ kind: "library", ids: [id], label: trackDisplayName(track, id) }} />;
 }
 
 function Tree() {

@@ -732,6 +732,7 @@ dependencies = [
  "notify-debouncer-full",
  "rayon",
  "rodio",
+ "same-file",
  "serde",
  "serde_json",
  "specta",

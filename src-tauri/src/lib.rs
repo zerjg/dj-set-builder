@@ -1,13 +1,15 @@
 mod app_info;
 pub mod audio;
+pub mod export;
 pub mod library;
 pub mod model;
+pub mod session;
 mod window_guard;
 
 use tauri::webview::PageLoadEvent;
 use tauri::Manager;
 use tauri_plugin_window_state::StateFlags;
-use tauri_specta::{collect_commands, collect_events, Builder};
+use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
@@ -25,6 +27,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             audio::player::player_set_volume,
             audio::player::list_audio_devices,
             audio::player::set_audio_device,
+            session::expand_paths,
+            session::session_load,
+            session::session_save,
+            session::session_close,
+            export::pick_export_directory,
+            export::export_set,
         ])
         .events(collect_events![
             library::LibraryMetaEvent,
@@ -34,6 +42,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             audio::PlayerStateEvent,
             audio::PlayerEndedEvent,
             audio::DeviceLostEvent,
+            session::SessionCloseRequested,
         ])
 }
 
@@ -73,11 +82,33 @@ pub fn run() {
         // Понадобится команде `pick_library_root` на этапе 2 (SPEC §8.2).
         .plugin(tauri_plugin_dialog::init())
         .manage(library::LibraryState::new())
+        .manage(session::SessionState::default())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if !window
+                        .state::<session::SessionState>()
+                        .ready
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        return;
+                    }
+                    api.prevent_close();
+                    if let Err(err) = session::SessionCloseRequested.emit(window) {
+                        eprintln!("не удалось запросить сохранение сессии: {err}");
+                    }
+                }
+            }
+        })
         // D-18: новая загрузка страницы главного окна (в том числе перезагрузка) — новая сессия UI.
         // Останавливаем сканирование, теги, слежение и опрос, счётчик `scan_id` обнуляется;
         // плеер останавливается, устройство — системное, очереди пиков очищаются.
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
+                webview
+                    .state::<session::SessionState>()
+                    .ready
+                    .store(false, std::sync::atomic::Ordering::Release);
                 webview.state::<library::LibraryState>().reset();
                 audio::reset(webview.app_handle());
             }
@@ -91,8 +122,21 @@ pub fn run() {
             window_guard::ensure_main_visible(app);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                let state = app.state::<session::SessionState>();
+                if state.ready.load(std::sync::atomic::Ordering::Acquire)
+                    && !state.allow_exit.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    api.prevent_exit();
+                    if let Err(err) = session::SessionCloseRequested.emit(app) {
+                        eprintln!("не удалось запросить сохранение сессии: {err}");
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]
