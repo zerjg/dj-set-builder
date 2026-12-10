@@ -5,7 +5,9 @@
 //! Команды:
 //! - `pick_library_root() -> Result<Option<String>, AppError>` — нативный диалог выбора папки (LIB-01).
 //!   `None`, если пользователь отменил. Не блокирует главный поток.
-//! - `scan_library(root) -> Result<LibraryScan, AppError>` — быстрое сканирование по именам (LIB-02, LIB-04).
+//! - `scan_library(root, scanId) -> Result<LibraryScan, AppError>` (D-18: `scanId` выдаёт UI, строго
+//!   возрастающий; запрос с `scanId` ≤ последнего принятого отклоняется с `Superseded`; корень проверяется
+//!   ДО остановки текущего сканирования — при ошибке текущая библиотека продолжает работать) — быстрое сканирование по именам (LIB-02, LIB-04).
 //!   Возвращает дерево и треки без тегов (`title`/`artist`/`duration`… отсутствуют).
 //!   Побочные эффекты: отменяет предыдущее сканирование и слежение, запускает фоновую загрузку тегов
 //!   (события `library:meta`) и слежение за папкой (события `library:changed`).
@@ -65,6 +67,9 @@ pub struct LibraryMetaEvent {
 #[tauri_specta(event_name = "library:changed")]
 pub struct LibraryChangedEvent {
     pub scan_id: u32,
+    /// `false` — корень недоступен (диск отключён, папка удалена): `tree` — последнее известное
+    /// дерево, `added`/`removed` пусты. Когда корень снова доступен, приходит событие с `true`.
+    pub root_available: bool,
     pub tree: FolderNode,
     pub added: Vec<Track>,
     pub removed: Vec<TrackId>,
@@ -139,7 +144,13 @@ fn spawn_meta(
 }
 
 #[tauri::command]
-pub async fn scan_library(app: tauri::AppHandle, root: String) -> Result<LibraryScan, AppError> {
+pub async fn scan_library(
+    app: tauri::AppHandle,
+    root: String,
+    scan_id: u32,
+) -> Result<LibraryScan, AppError> {
+    // TODO(координатор, D-18): scan_id выдаёт UI; см. контракт в начале файла.
+    let _ = scan_id;
     let (scan_id, cancel) = app.state::<LibraryState>().begin();
     let root_for_task = root.clone();
     let (root_norm, result) =
@@ -180,6 +191,8 @@ pub async fn scan_library(app: tauri::AppHandle, root: String) -> Result<Library
                 } = change;
                 let ev = LibraryChangedEvent {
                     scan_id,
+                    // TODO(исполнитель): реальная доступность корня (LIB-05, §8.3).
+                    root_available: true,
                     tree,
                     added: added.clone(),
                     removed,

@@ -10,7 +10,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
 	pickLibraryRoot: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_library_root", undefined, options),
-	scanLibrary: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<LibraryScan_Serialize>("scan_library", { root }, options),
+	scanLibrary: (root: string, scanId: number, options?: InvokeOptions) => __TAURI_INVOKE<LibraryScan_Serialize>("scan_library", { root, scanId }, options),
 };
 
 /** Events */
@@ -71,6 +71,8 @@ export type AppErrorCode =
 "permissionDenied" | 
 /**  Прочая ошибка ввода-вывода. */
 "io" | 
+/**  Запрос устарел: уже начато сканирование с бо́льшим `scanId` (D-18). */
+"superseded" | 
 /**  Внутренняя ошибка. */
 "internal";
 
@@ -92,6 +94,11 @@ export type LibraryChangedEvent = LibraryChangedEvent_Serialize | LibraryChanged
 
 export type LibraryChangedEvent_Deserialize = {
 	scanId: number,
+	/**
+	 *  `false` — корень недоступен (диск отключён, папка удалена): `tree` — последнее известное
+	 *  дерево, `added`/`removed` пусты. Когда корень снова доступен, приходит событие с `true`.
+	 */
+	rootAvailable: boolean,
 	tree: FolderNode,
 	added: Track_Deserialize[],
 	removed: string[],
@@ -99,6 +106,11 @@ export type LibraryChangedEvent_Deserialize = {
 
 export type LibraryChangedEvent_Serialize = {
 	scanId: number,
+	/**
+	 *  `false` — корень недоступен (диск отключён, папка удалена): `tree` — последнее известное
+	 *  дерево, `added`/`removed` пусты. Когда корень снова доступен, приходит событие с `true`.
+	 */
+	rootAvailable: boolean,
 	tree: FolderNode,
 	added: Track_Serialize[],
 	removed: string[],

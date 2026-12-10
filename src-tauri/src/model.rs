@@ -65,6 +65,8 @@ pub enum AppErrorCode {
     PermissionDenied,
     /// Прочая ошибка ввода-вывода.
     Io,
+    /// Запрос устарел: уже начато сканирование с бо́льшим `scanId` (D-18).
+    Superseded,
     /// Внутренняя ошибка.
     Internal,
 }
