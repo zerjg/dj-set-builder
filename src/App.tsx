@@ -1,15 +1,17 @@
-import { useEffect, useState } from "react";
-import { commands } from "@/ipc";
+import { LibraryPanel } from "@/components/LibraryPanel/LibraryPanel";
+import { PlaylistPanel } from "@/components/PlaylistPanel/PlaylistPanel";
+import { SetBoard } from "@/components/SetBoard/SetBoard";
+import { TopBar } from "@/components/TopBar";
 
 export default function App() {
-  const [text, setText] = useState("DJ Set Builder");
-
-  useEffect(() => {
-    commands
-      .appInfo()
-      .then((info) => setText(`DJ Set Builder v${info.version} on ${info.os}`))
-      .catch(() => setText("DJ Set Builder (IPC недоступен)"));
-  }, []);
-
-  return <div className="flex h-full items-center justify-center text-text">{text}</div>;
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-bg text-text">
+      <TopBar />
+      <div className="flex min-h-0 flex-1">
+        <PlaylistPanel />
+        <SetBoard />
+        <LibraryPanel />
+      </div>
+    </div>
+  );
 }
