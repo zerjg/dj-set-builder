@@ -14,4 +14,12 @@ export type {
   LibraryScan_Serialize as LibraryScan,
   LibraryMetaEvent_Serialize as LibraryMetaEvent,
   LibraryChangedEvent_Serialize as LibraryChangedEvent,
+  Peaks,
+  PeaksPriority,
+  PeaksErrorEvent,
+  PeaksErrorReason,
+  PlayerStateEvent_Serialize as PlayerStateEvent,
+  PlayerEndedEvent,
+  DeviceLostEvent,
+  AudioDevice,
 } from "./bindings";

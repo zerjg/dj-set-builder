@@ -1,4 +1,5 @@
 mod app_info;
+pub mod audio;
 pub mod library;
 pub mod model;
 mod window_guard;
@@ -14,10 +15,25 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             app_info::app_info,
             library::pick_library_root,
             library::scan_library,
+            audio::request_peaks,
+            audio::get_peaks,
+            audio::clear_peaks_cache,
+            audio::player_play,
+            audio::player_toggle,
+            audio::player_seek,
+            audio::player_stop,
+            audio::player_set_volume,
+            audio::list_audio_devices,
+            audio::set_audio_device,
         ])
         .events(collect_events![
             library::LibraryMetaEvent,
             library::LibraryChangedEvent,
+            audio::Peaks,
+            audio::PeaksErrorEvent,
+            audio::PlayerStateEvent,
+            audio::PlayerEndedEvent,
+            audio::DeviceLostEvent,
         ])
 }
 
