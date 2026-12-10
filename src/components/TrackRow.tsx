@@ -31,6 +31,7 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
   const duration = track?.duration;
   const isCurrent = usePlayerStore((s) => s.trackId === id);
   const playing = usePlayerStore((s) => s.trackId === id && s.playing);
+  const loading = usePlayerStore((s) => s.trackId === id && s.loading);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const isMissing = missing ?? track?.status === "missing";
   return (
@@ -49,7 +50,9 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
           type="button"
           data-testid="play-button"
           data-current={isCurrent}
-          aria-label={playing ? "Пауза" : "Играть"}
+          data-loading={loading}
+          aria-busy={loading}
+          aria-label={`${playing ? "Пауза" : "Играть"}: ${name}`}
           title={playing ? "Пауза" : "Играть"}
           onClick={() => {
             void togglePlay(id);
@@ -58,7 +61,17 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
             isCurrent ? "opacity-100" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
           }`}
         >
-          {playing ? <PauseIcon className="h-3.5 w-3.5" /> : <PlayIcon className="h-3.5 w-3.5" />}
+          {loading ? (
+            <span
+              data-testid="play-spinner"
+              aria-hidden="true"
+              className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-muted border-t-text"
+            />
+          ) : playing ? (
+            <PauseIcon className="h-3.5 w-3.5" />
+          ) : (
+            <PlayIcon className="h-3.5 w-3.5" />
+          )}
         </button>
         <span className="min-w-0 flex-1 truncate text-sm" title={track?.path ?? id}>
           {name}
@@ -78,7 +91,7 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
           </button>
         )}
       </div>
-      <Waveform id={id} duration={duration} progressColor={accentColor} label={name} />
+      <Waveform id={id} duration={duration} progressColor={accentColor} label={name} inset={16 + indent + (accentColor ? 3 : 0)} />
     </div>
   );
 }

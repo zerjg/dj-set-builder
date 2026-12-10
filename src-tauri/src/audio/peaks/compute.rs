@@ -12,13 +12,13 @@
 use std::fs::File;
 use std::path::Path;
 
-use symphonia::core::audio::sample::Sample;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
 
 use crate::audio::{PeaksErrorReason, PEAK_COLUMNS};
 
@@ -139,61 +139,108 @@ fn map_sym(e: &SymError) -> PeaksErrorReason {
     }
 }
 
-/// Декодирует файл целиком. Возвращает `(peaks, duration)`. Ошибки отдельных пакетов пропускаются;
-/// если не декодировано ни одного кадра — `Decode`. Файл только читается (NFR-06).
+/// Подряд идущих ошибок демультиплексора, после которых сдаёмся (защита от вечного цикла).
+const MAX_CONSECUTIVE_ERRORS: u32 = 1000;
+
+fn make_decoder(format: &dyn FormatReader) -> Result<(Box<dyn Decoder>, u32), PeaksErrorReason> {
+    let track = format.default_track().ok_or(PeaksErrorReason::Decode)?;
+    let decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| map_sym(&e))?;
+    Ok((decoder, track.id))
+}
+
+/// Декодирует файл целиком. Возвращает `(peaks, duration)`. Файл только читается (NFR-06).
+#[cfg(test)]
 pub fn compute(path: &Path) -> Result<(Vec<i8>, f64), PeaksErrorReason> {
-    let file = File::open(path).map_err(|e| map_io(&e))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    compute_with(path, &open_file)
+}
+
+/// Способ открыть источник (в тестах подменяется обёрткой с обрывом чтения).
+pub type Opener = dyn Fn(&Path) -> std::io::Result<Box<dyn MediaSource>>;
+
+pub fn open_file(path: &Path) -> std::io::Result<Box<dyn MediaSource>> {
+    Ok(Box::new(File::open(path)?))
+}
+
+/// Правила чтения (§9.2): нормальный конец — только конец потока (`UnexpectedEof` в symphonia 0.5)
+/// и ошибка декодирования пакета (пакет пропускается); прочие ошибки ввода-вывода — `Io`, результат
+/// не годится для кэша. `ResetRequired` — декодер пересоздаётся (цепочки Ogg).
+pub fn compute_with(path: &Path, open: &Opener) -> Result<(Vec<i8>, f64), PeaksErrorReason> {
+    let source = open(path).map_err(|e| map_io(&e))?;
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
+    // gapless: длительность совпадает с плеером (rodio декодирует с gapless, D-20).
+    let fmt_opts = FormatOptions {
+        enable_gapless: true,
+        ..FormatOptions::default()
+    };
     let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|e| map_sym(&e))?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(PeaksErrorReason::Decode)?;
-    let track_id = track.id;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or(PeaksErrorReason::Decode)?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|e| map_sym(&e))?;
+        .format(&hint, mss, &fmt_opts, &MetadataOptions::default())
+        .map_err(|e| map_sym(&e))?
+        .format;
+    let (mut decoder, mut track_id) = make_decoder(format.as_ref())?;
 
     let mut binner = Binner::new();
     let mut rate: Option<u32> = None;
-    let mut samples: Vec<f32> = Vec::new();
+    let mut buf: Option<SampleBuffer<f32>> = None;
+    let mut errors = 0u32;
     loop {
         let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            // Конец потока / обрыв файла: берём то, что успели.
+            Ok(p) => p,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymError::IoError(e)) => return Err(map_io(&e)),
+            Err(SymError::ResetRequired) => {
+                let (d, t) = make_decoder(format.as_ref())?;
+                decoder = d;
+                track_id = t;
+                continue;
+            }
+            Err(SymError::DecodeError(_)) => {
+                errors += 1;
+                if errors > MAX_CONSECUTIVE_ERRORS {
+                    break;
+                }
+                continue;
+            }
+            // Прочее (Unsupported, Limit): берём прочитанное, если оно есть.
             Err(_) => break,
         };
-        if packet.track_id != track_id {
+        if packet.track_id() != track_id {
             continue;
         }
         match decoder.decode(&packet) {
-            Ok(buf) => {
-                let spec = buf.spec();
-                rate.get_or_insert(spec.rate());
-                let ch = spec.channels().count().max(1);
-                samples.resize(buf.samples_interleaved(), f32::MID);
-                buf.copy_to_slice_interleaved(&mut samples);
-                for frame in samples.chunks_exact(ch) {
-                    binner.push(frame.iter().sum::<f32>() / ch as f32);
+            Ok(decoded) => {
+                errors = 0;
+                let spec = *decoded.spec();
+                rate.get_or_insert(spec.rate);
+                let ch = spec.channels.count().max(1);
+                let need = decoded.capacity() as u64;
+                if buf
+                    .as_ref()
+                    .map(|b| (b.capacity() as u64) < need * ch as u64)
+                    != Some(false)
+                {
+                    buf = Some(SampleBuffer::new(need, spec));
+                }
+                if let Some(b) = buf.as_mut() {
+                    b.copy_interleaved_ref(decoded);
+                    for frame in b.samples().chunks_exact(ch) {
+                        binner.push(frame.iter().sum::<f32>() / ch as f32);
+                    }
                 }
             }
             Err(SymError::DecodeError(_)) => {}
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+            Err(SymError::IoError(e)) => return Err(map_io(&e)),
+            Err(SymError::ResetRequired) => {
+                let (d, t) = make_decoder(format.as_ref())?;
+                decoder = d;
+                track_id = t;
+            }
             Err(_) => break,
         }
     }

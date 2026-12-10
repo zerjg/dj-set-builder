@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from "react-virtuoso";
 import { CollapsiblePanel } from "@/components/CollapsiblePanel";
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, RefreshIcon } from "@/components/icons";
+import { WaveformWidthProvider } from "@/components/WaveformWidthProvider";
 import { TrackRow } from "@/components/TrackRow";
 import { pickSnapshot } from "@/lib/listSnapshot";
 import { flattenTree, type Row } from "@/lib/tree";
@@ -77,6 +78,7 @@ function Tree() {
   );
 
   return (
+    <WaveformWidthProvider className="h-full">
     <Virtuoso
       ref={ref}
       restoreStateFrom={initialState}
@@ -91,6 +93,7 @@ function Tree() {
         )
       }
     />
+    </WaveformWidthProvider>
   );
 }
 

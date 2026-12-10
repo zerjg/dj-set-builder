@@ -38,4 +38,16 @@ describe("SettingsDialog", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(gear).toHaveFocus();
   });
+
+  it("ловушка фокуса: Tab с последнего элемента возвращает в диалог", async () => {
+    render(<TopBar />);
+    await userEvent.click(screen.getByRole("button", { name: "Настройки" }));
+    const checked = await screen.findByRole("radio", { name: "Системный по умолчанию" });
+    await screen.findByRole("radio", { name: /USB DAC/ });
+    checked.focus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Закрыть" })).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(checked).toHaveFocus();
+  });
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commands, events } from "@/ipc";
 import { makeTrack } from "@/test/factories";
-import { DEFAULT_VOLUME, interpolatedPosition, usePlayerStore, VOLUME_THROTTLE_MS } from "./player";
+import { DEFAULT_VOLUME, interpolatedPosition, LOADING_TOAST_DELAY_MS, LOADING_TOAST_MESSAGE, usePlayerStore, VOLUME_THROTTLE_MS } from "./player";
 import { useSettingsStore } from "./settings";
 import { useToastsStore } from "./toasts";
 import { useTracksStore } from "./tracks";
@@ -27,7 +27,7 @@ const seek = vi.mocked(commands.playerSeek);
 const setVol = vi.mocked(commands.playerSetVolume);
 
 const reset = () =>
-  usePlayerStore.setState({ trackId: null, playing: false, position: 0, duration: null, updatedAt: 0, volume: DEFAULT_VOLUME });
+  usePlayerStore.setState({ trackId: null, playing: false, loading: false, position: 0, duration: null, updatedAt: 0, volume: DEFAULT_VOLUME });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -54,12 +54,26 @@ describe("player store", () => {
     expect(play).toHaveBeenCalledWith("a", 50);
   });
 
-  it("клик по текущему треку: seek, пауза остаётся", async () => {
-    usePlayerStore.setState({ trackId: "a", playing: false, duration: 100 });
+  it("PLY-03: клик по играющему треку — seek", async () => {
+    usePlayerStore.setState({ trackId: "a", playing: true, duration: 100 });
     await usePlayerStore.getState().clickWaveform("a", 0.5, 999);
     expect(seek).toHaveBeenCalledWith(50);
     expect(play).not.toHaveBeenCalled();
-    expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it("PLY-03: текущий трек на паузе или доигравший — play с позиции клика", async () => {
+    usePlayerStore.setState({ trackId: "a", playing: false, duration: 100 });
+    await usePlayerStore.getState().clickWaveform("a", 0.5, 999);
+    expect(play).toHaveBeenCalledWith("a", 50);
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it("seekTo: играющий — seek, иначе play", async () => {
+    usePlayerStore.setState({ trackId: "a", playing: true });
+    await usePlayerStore.getState().seekTo("a", 7);
+    expect(seek).toHaveBeenCalledWith(7);
+    await usePlayerStore.getState().seekTo("b", 3);
+    expect(play).toHaveBeenCalledWith("b", 3);
   });
 
   it("неизвестная длительность: play с 0", async () => {
@@ -83,8 +97,9 @@ describe("player store", () => {
 
   it("player:state и player:ended применяются", () => {
     vi.spyOn(performance, "now").mockReturnValue(1234);
-    usePlayerStore.getState().applyState({ trackId: "a", playing: true, position: 3, duration: 10 });
+    usePlayerStore.getState().applyState({ trackId: "a", playing: true, loading: false, position: 3, duration: 10 });
     expect(usePlayerStore.getState()).toMatchObject({ trackId: "a", playing: true, position: 3, duration: 10, updatedAt: 1234 });
+    expect(usePlayerStore.getState().loading).toBe(false);
     usePlayerStore.getState().applyEnded({ trackId: "a" });
     expect(usePlayerStore.getState()).toMatchObject({ trackId: "a", playing: false, position: 10 });
   });
@@ -126,6 +141,53 @@ describe("player store", () => {
     expect(t).toMatchObject({ kind: "error", message: "Файл не найден" });
   });
 
+  it("superseded — без тоста", async () => {
+    play.mockRejectedValue({ code: "superseded", message: "устарел" });
+    await usePlayerStore.getState().togglePlay("x");
+    expect(useToastsStore.getState().toasts).toHaveLength(0);
+  });
+
+  it("PLY-10: тост «Загрузка трека…» после 0,5 с и снятие по loading=false", () => {
+    vi.useFakeTimers();
+    const st = usePlayerStore.getState();
+    st.applyState({ trackId: "a", playing: false, loading: true, position: 0, duration: null });
+    expect(usePlayerStore.getState().loading).toBe(true);
+    vi.advanceTimersByTime(LOADING_TOAST_DELAY_MS - 10);
+    expect(useToastsStore.getState().toasts).toHaveLength(0);
+    vi.advanceTimersByTime(20);
+    expect(useToastsStore.getState().toasts[0]?.message).toBe(LOADING_TOAST_MESSAGE);
+    vi.advanceTimersByTime(60_000); // не исчезает сам
+    expect(useToastsStore.getState().toasts).toHaveLength(1);
+    st.applyState({ trackId: "a", playing: true, loading: false, position: 0, duration: 5 });
+    expect(useToastsStore.getState().toasts).toHaveLength(0);
+  });
+
+  it("PLY-10: быстрая загрузка тост не показывает; смена трека снимает тост", () => {
+    vi.useFakeTimers();
+    const st = usePlayerStore.getState();
+    st.applyState({ trackId: "a", playing: false, loading: true, position: 0, duration: null });
+    vi.advanceTimersByTime(100);
+    st.applyState({ trackId: "a", playing: true, loading: false, position: 0, duration: 5 });
+    vi.advanceTimersByTime(1000);
+    expect(useToastsStore.getState().toasts).toHaveLength(0);
+    st.applyState({ trackId: "b", playing: false, loading: true, position: 0, duration: null });
+    vi.advanceTimersByTime(600);
+    expect(useToastsStore.getState().toasts).toHaveLength(1);
+    st.applyState({ trackId: "c", playing: true, loading: false, position: 0, duration: 5 });
+    expect(useToastsStore.getState().toasts).toHaveLength(0);
+  });
+
+  it("D-18: старт с системным устройством; init отправляет громкость", async () => {
+    expect(useSettingsStore.getState().audioDevice).toBeNull();
+    for (const ev of [events.playerState, events.playerEnded, events.playerDeviceLost]) {
+      vi.mocked(ev.listen).mockResolvedValue(() => undefined);
+    }
+    const h = usePlayerStore.getState().init();
+    await h.ready;
+    expect(setVol).toHaveBeenCalledWith(DEFAULT_VOLUME);
+    h.dispose();
+  });
+
   it("device-lost: тост и сброс устройства", () => {
     useSettingsStore.setState({ audioDevice: "USB" });
     usePlayerStore.getState().applyDeviceLost({ name: "USB" });
@@ -146,7 +208,7 @@ describe("player store", () => {
     }
     const h = usePlayerStore.getState().init();
     await h.ready;
-    handlers[0]?.({ payload: { trackId: "z", playing: true, position: 1, duration: 5 } });
+    handlers[0]?.({ payload: { trackId: "z", playing: true, loading: false, position: 1, duration: 5 } });
     expect(usePlayerStore.getState().trackId).toBe("z");
     h.dispose();
     expect(un).toHaveBeenCalledTimes(3);

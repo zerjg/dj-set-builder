@@ -120,3 +120,9 @@ pub fn init(app: &tauri::AppHandle) {
     peaks::init(app);
     player::init(app);
 }
+
+/// Сброс при загрузке страницы webview (D-18): плеер остановлен, устройство системное, очереди пиков пусты.
+pub fn reset(app: &tauri::AppHandle) {
+    peaks::reset(app);
+    player::reset(app);
+}

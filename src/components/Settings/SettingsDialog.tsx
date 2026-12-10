@@ -8,6 +8,18 @@ import { pushToast } from "@/store/toasts";
 
 const FOCUSABLE = 'button, input, select, [tabindex]:not([tabindex="-1"])';
 
+/** Табличные остановки Tab: из группы радио — только отмеченная (или первая, если отмеченной нет). */
+function tabStops(root: HTMLElement): HTMLElement[] {
+  const all = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)];
+  return all.filter((el) => {
+    if (!(el instanceof HTMLInputElement) || el.type !== "radio" || !el.name) return true;
+    const group = all.filter(
+      (o): o is HTMLInputElement => o instanceof HTMLInputElement && o.type === "radio" && o.name === el.name,
+    );
+    return el === (group.find((o) => o.checked) ?? group[0]);
+  });
+}
+
 export interface SettingsDialogProps {
   onClose: () => void;
 }
@@ -48,7 +60,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
       e.stopPropagation();
       onClose();
     } else if (e.key === "Tab") {
-      const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      const items = dialogRef.current ? tabStops(dialogRef.current) : [];
       const first = items[0];
       const last = items[items.length - 1];
       if (!first || !last) return;

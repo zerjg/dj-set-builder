@@ -59,10 +59,69 @@ describe("peaksService", () => {
     expect(req).toHaveBeenCalledTimes(1);
   });
 
-  it("фоновый запрос пропускает известные", () => {
-    onReady({ payload: peaks("a") });
+  it("фоновый запрос: только при смене набора, не чаще раза в 2 с, последнее досылается", () => {
+    vi.setSystemTime(10_000);
+    svc.requestBackground(["a", "b"]);
+    expect(req).toHaveBeenCalledTimes(1);
+    expect(req).toHaveBeenLastCalledWith(["a", "b"], "background");
+    svc.requestBackground(["b", "a"]); // тот же набор
+    vi.advanceTimersByTime(5000);
+    expect(req).toHaveBeenCalledTimes(1);
     svc.requestBackground(["a", "b", "c"]);
-    expect(req).toHaveBeenCalledWith(["b", "c"], "background");
+    expect(req).toHaveBeenCalledTimes(2); // прошло > 2 с
+    svc.requestBackground(["a", "b", "c", "d"]);
+    svc.requestBackground(["a", "b", "c", "d", "e"]);
+    expect(req).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(svc.BACKGROUND_INTERVAL_MS);
+    expect(req).toHaveBeenCalledTimes(3);
+    expect(req).toHaveBeenLastCalledWith(["a", "b", "c", "d", "e"], "background");
+  });
+
+  it("LRU не вытесняет пики подписанных строк", () => {
+    const un = svc.subscribePeaks("keep", () => undefined);
+    onReady({ payload: peaks("keep") });
+    for (let i = 0; i < svc.PEAKS_LRU_SIZE + 50; i++) onReady({ payload: peaks(`t${i}`) });
+    expect(svc.peekPeaks("keep")).toBeDefined();
+    expect(svc.peekPeaks("t0")).toBeUndefined();
+    un();
+  });
+
+  it("invalidate сбрасывает пики, ошибку и точную длительность, уведомляет строки", () => {
+    useTracksStore.setState({ tracks: { a: makeTrack("a", { duration: 100 }) } });
+    onReady({ payload: peaks("a", 50) });
+    onError({ payload: { id: "b", reason: "decode" } });
+    const cb = vi.fn();
+    svc.subscribePeaks("a", cb);
+    svc.invalidate(["a", "b"]);
+    expect(svc.peekPeaks("a")).toBeUndefined();
+    expect(svc.peaksFailure("b")).toBeUndefined();
+    expect(cb).toHaveBeenCalled();
+    useTracksStore.getState().upsertTracks([makeTrack("a", { duration: 77 })]);
+    vi.advanceTimersByTime(200);
+    expect(useTracksStore.getState().tracks.a?.duration).toBe(77);
+  });
+
+  it("отклонённый visible-запрос повторяется через 2 с, максимум 3 попытки", async () => {
+    req.mockRejectedValue({ code: "internal", message: "x" });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    svc.subscribePeaks("a", () => undefined);
+    svc.requestVisible("a");
+    for (let i = 0; i < 6; i++) await vi.advanceTimersByTimeAsync(2100);
+    expect(req).toHaveBeenCalledTimes(3);
+  });
+
+  it("запросы видимых ждут ready подписки", async () => {
+    svc.resetForTests();
+    let resolve!: (f: () => void) => void;
+    vi.mocked(events.peaksReady.listen).mockImplementation((() => new Promise((r) => (resolve = r))) as never);
+    const h = svc.init();
+    svc.requestVisible("a");
+    vi.advanceTimersByTime(100);
+    expect(req).not.toHaveBeenCalled();
+    resolve(() => undefined);
+    await h.ready;
+    vi.advanceTimersByTime(100);
+    expect(req).toHaveBeenCalledWith(["a"], "visible");
   });
 
   it("LRU вытесняет самые старые", () => {

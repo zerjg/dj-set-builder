@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { commands, events } from "@/ipc";
 import type { LibraryChangedEvent, LibraryMetaEvent, LibraryScan } from "@/ipc";
 import type { ListSnapshot } from "@/lib/listSnapshot";
-import { requestBackground } from "@/lib/peaksService";
+import { invalidate, requestBackground } from "@/lib/peaksService";
 import { collectFileIds, collectFileIdsInOrder, pruneExpanded } from "@/lib/tree";
 import { useTracksStore } from "@/store/tracks";
 import type { FolderNode, Track } from "@/types";
@@ -110,7 +110,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     if (evt.rootAvailable) {
       // Сначала очередь (в т.ч. теги из `meta`), чтобы `added` не затёр уже загруженные теги.
       tracks.flushTracks();
-      tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, evt.added));
+      const fresh = newTracksFromScan(useTracksStore.getState().tracks, evt.added);
+      invalidate(fresh.map((t) => t.id));
+      tracks.upsertTracks(fresh);
     }
     set((s) => {
       // Ошибку снимает только восстановление корня (false → true) и только связанная с недоступностью.
@@ -134,7 +136,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
   const applyScanNow = (scan: LibraryScan) => {
     const tracks = useTracksStore.getState();
     tracks.flushTracks();
-    tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, scan.tracks));
+    const fresh = newTracksFromScan(useTracksStore.getState().tracks, scan.tracks);
+    invalidate(fresh.map((t) => t.id));
+    tracks.upsertTracks(fresh);
     tracks.flushTracks();
     set((s) => {
       const rootChanged = s.root !== null && s.root !== scan.root;

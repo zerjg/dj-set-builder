@@ -1,5 +1,6 @@
-//! Бэкенд вывода на rodio 0.23 (декодер symphonia 0.5.x внутри rodio) и cpal 0.18.
-//! Создаётся и живёт в потоке движка: поток cpal может быть `!Send`.
+//! Бэкенд вывода на rodio 0.23 (декодер symphonia внутри rodio) и cpal 0.18.
+//! Бэкенд создаётся и живёт в потоке движка: поток cpal может быть `!Send`.
+//! Файл открывается и декодер готовится в `prepare` — вне потока движка (D-22).
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -8,11 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait};
-use rodio::decoder::DecoderBuilder;
+use rodio::decoder::{Decoder, DecoderBuilder};
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
-use rodio::{Player, Source};
+use rodio::Source;
 
 use super::logic::{Backend, Loaded, Voice};
+use super::source::{Control, ControlledSource};
 use crate::audio::AudioDevice;
 use crate::model::{AppError, AppErrorCode};
 
@@ -28,28 +30,40 @@ pub struct RodioBackend {
     stream_error: Arc<AtomicBool>,
 }
 
+/// Готовый к запуску декодер (файл открыт, seek выполнен).
+pub struct Prepared {
+    decoder: Decoder<File>,
+    duration: Option<f64>,
+}
+
 pub struct RodioVoice {
-    player: Player,
-    /// Позиция, с которой начат источник (seek выполнен до `append`).
+    ctl: Arc<Control>,
+    /// Позиция, с которой начат источник (seek выполнен до запуска).
     base: f64,
 }
 
 impl Voice for RodioVoice {
     fn position(&self) -> f64 {
-        self.base + self.player.get_pos().as_secs_f64()
+        self.base + self.ctl.elapsed()
     }
     fn is_finished(&self) -> bool {
-        self.player.empty()
+        self.ctl.is_finished()
+    }
+    fn has_failed(&self) -> bool {
+        self.ctl.has_failed()
     }
     fn set_paused(&mut self, paused: bool) {
-        if paused {
-            self.player.pause();
-        } else {
-            self.player.play();
-        }
+        self.ctl.set_paused(paused);
     }
     fn set_volume(&mut self, volume: f32) {
-        self.player.set_volume(volume);
+        self.ctl.set_volume(volume);
+    }
+}
+
+impl Drop for RodioVoice {
+    /// Короткое затухание вместо обрыва (без щелчка); источник сам уходит из микшера.
+    fn drop(&mut self) {
+        self.ctl.stop();
     }
 }
 
@@ -103,11 +117,7 @@ fn decode_error(e: impl std::fmt::Display) -> AppError {
     )
 }
 
-/// Открыть файл и подготовить декодер, уже стоящий на `start`.
-pub fn open_decoder(
-    path: &str,
-    start: f64,
-) -> Result<(rodio::decoder::Decoder<File>, Option<f64>), AppError> {
+fn open_file(path: &str) -> Result<(File, u64), AppError> {
     let file = File::open(path).map_err(|e| match e.kind() {
         ErrorKind::NotFound => AppError::new(AppErrorCode::NotFound, "Файл не найден"),
         ErrorKind::PermissionDenied => {
@@ -119,25 +129,30 @@ pub fn open_decoder(
         .metadata()
         .map_err(|e| AppError::new(AppErrorCode::Io, format!("Не удалось открыть файл: {e}")))?
         .len();
+    Ok((file, len))
+}
+
+fn build_decoder(path: &str, coarse: bool) -> Result<Decoder<File>, AppError> {
+    // Каждая попытка открывает файл заново: никакого общего смещения у клонов дескриптора.
+    let (file, len) = open_file(path)?;
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase());
+    let mut b = DecoderBuilder::new()
+        .with_data(file)
+        .with_byte_len(len)
+        .with_gapless(true)
+        .with_coarse_seek(coarse);
+    if let Some(ext) = &ext {
+        b = b.with_hint(ext);
+    }
+    b.build().map_err(decode_error)
+}
 
-    let build = |coarse: bool| -> Result<_, AppError> {
-        let f = file.try_clone().map_err(decode_error)?;
-        let mut b = DecoderBuilder::new()
-            .with_data(f)
-            .with_byte_len(len)
-            .with_gapless(true)
-            .with_coarse_seek(coarse);
-        if let Some(ext) = &ext {
-            b = b.with_hint(ext);
-        }
-        b.build().map_err(decode_error)
-    };
-
-    let mut decoder = build(false)?;
+/// Открыть файл и подготовить декодер, уже стоящий на `start`. Не требует выхода и потока движка.
+pub fn open_decoder(path: &str, start: f64) -> Result<(Decoder<File>, Option<f64>), AppError> {
+    let mut decoder = build_decoder(path, false)?;
     let duration = decoder.total_duration().map(|d| d.as_secs_f64());
     if start > 0.0 {
         let target = match duration {
@@ -145,11 +160,8 @@ pub fn open_decoder(
             None => start,
         };
         if decoder.try_seek(Duration::from_secs_f64(target)).is_err() {
-            // Точная перемотка не поддержана (например, сырой AAC) — пробуем грубую с чистого листа.
-            use std::io::Seek;
-            let mut f2 = file.try_clone().map_err(decode_error)?;
-            f2.rewind().map_err(decode_error)?;
-            decoder = build(true)?;
+            // Точная перемотка не поддержана (например, сырой AAC) — грубая на свежем декодере.
+            decoder = build_decoder(path, true)?;
             decoder
                 .try_seek(Duration::from_secs_f64(target))
                 .map_err(|e| {
@@ -162,28 +174,39 @@ pub fn open_decoder(
 
 impl Backend for RodioBackend {
     type Voice = RodioVoice;
+    type Prepared = Prepared;
 
-    fn load(
+    fn prepare(path: &str, start: f64) -> Result<Prepared, AppError> {
+        // Паника декодера при открытии не должна ронять поток команды.
+        let r = std::panic::catch_unwind(|| open_decoder(path, start));
+        match r {
+            Ok(Ok((decoder, duration))) => Ok(Prepared { decoder, duration }),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(decode_error("внутренняя ошибка декодера")),
+        }
+    }
+
+    fn prepared_duration(p: &Prepared) -> Option<f64> {
+        p.duration
+    }
+
+    fn start(
         &mut self,
-        path: &str,
+        prepared: Prepared,
         start: f64,
         paused: bool,
         volume: f32,
     ) -> Result<Loaded<RodioVoice>, AppError> {
         self.ensure_sink()?;
-        let (decoder, duration) = open_decoder(path, start)?;
         let Some(active) = self.sink.as_ref() else {
             return Err(no_device());
         };
-        let player = Player::connect_new(active.sink.mixer());
-        player.set_volume(volume);
-        if paused {
-            player.pause();
-        }
-        player.append(decoder);
+        let duration = prepared.duration;
+        let (source, ctl) = ControlledSource::new(prepared.decoder, paused, volume);
+        active.sink.mixer().add(source);
         Ok(Loaded {
             voice: RodioVoice {
-                player,
+                ctl,
                 base: start.min(duration.unwrap_or(start)),
             },
             duration,
@@ -204,6 +227,8 @@ impl Backend for RodioBackend {
             let Some(name) = device_name(&d) else {
                 continue;
             };
+            // Ограничение: устройства идентифицируются по имени (контракт IPC — `name`), поэтому
+            // несколько устройств с одинаковым именем сливаются в одно, выбирается первое.
             if result.iter().any(|x| x.name == name) {
                 continue;
             }
@@ -240,6 +265,18 @@ impl Backend for RodioBackend {
         });
         self.desired = name.map(str::to_string);
         Ok(())
+    }
+
+    fn is_open(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    fn close_output(&mut self) {
+        self.sink = None;
+    }
+
+    fn forget_device_choice(&mut self) {
+        self.desired = None;
     }
 
     fn active_device(&self) -> Option<String> {

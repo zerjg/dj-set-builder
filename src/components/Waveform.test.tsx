@@ -1,5 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { events } from "@/ipc";
+import type { Peaks } from "@/ipc";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { WaveformWidthContext } from "@/lib/waveformWidth";
 import { Waveform } from "./Waveform";
 import { usePlayerStore } from "@/store/player";
 import * as peaksService from "@/lib/peaksService";
@@ -10,11 +13,15 @@ vi.mock("@/ipc", () => ({
 }));
 
 const clickWaveform = vi.fn(() => Promise.resolve());
+const seekTo = vi.fn(() => Promise.resolve());
+const togglePlay = vi.fn(() => Promise.resolve());
 
 beforeEach(() => {
   peaksService.resetForTests();
   clickWaveform.mockClear();
-  usePlayerStore.setState({ trackId: null, playing: false, position: 0, duration: null, clickWaveform });
+  seekTo.mockClear();
+  togglePlay.mockClear();
+  usePlayerStore.setState({ trackId: null, playing: false, loading: false, position: 0, duration: null, clickWaveform, seekTo, togglePlay });
 });
 
 const mockRect = (el: HTMLElement) =>
@@ -72,5 +79,67 @@ describe("Waveform", () => {
     expect(screen.getByTestId("waveform-hover-time")).toHaveTextContent("1:40");
     fireEvent.mouseLeave(w);
     expect(screen.queryByTestId("waveform-hover-time")).toBeNull();
+  });
+
+  it("Enter/Space: togglePlay с preventDefault и stopPropagation", () => {
+    const parent = vi.fn();
+    render(
+      // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+      <div onKeyDown={parent}>
+        <Waveform id="a" />
+      </div>,
+    );
+    const w = screen.getByRole("slider");
+    expect(fireEvent.keyDown(w, { key: " " })).toBe(false);
+    fireEvent.keyDown(w, { key: "Enter" });
+    expect(togglePlay).toHaveBeenCalledTimes(2);
+    expect(parent).not.toHaveBeenCalled();
+  });
+
+  it("стрелки и Home/End у текущего трека; у чужого — ничего", () => {
+    usePlayerStore.setState({ trackId: "a", playing: false, position: 20, duration: 100, updatedAt: 0 });
+    render(
+      <>
+        <Waveform id="a" />
+        <Waveform id="b" duration={100} />
+      </>,
+    );
+    const [a, b] = screen.getAllByRole("slider") as [HTMLElement, HTMLElement];
+    fireEvent.keyDown(a, { key: "ArrowRight" });
+    expect(seekTo).toHaveBeenLastCalledWith("a", 25);
+    fireEvent.keyDown(a, { key: "ArrowLeft" });
+    expect(seekTo).toHaveBeenLastCalledWith("a", 15);
+    fireEvent.keyDown(a, { key: "Home" });
+    expect(seekTo).toHaveBeenLastCalledWith("a", 0);
+    fireEvent.keyDown(a, { key: "End" });
+    expect(seekTo).toHaveBeenLastCalledWith("a", 100);
+    seekTo.mockClear();
+    fireEvent.keyDown(b, { key: "ArrowRight" });
+    expect(seekTo).not.toHaveBeenCalled();
+  });
+
+  it("перезапрашивает пики, если они пропали (invalidate)", async () => {
+    let ready!: (e: { payload: Peaks }) => void;
+    vi.mocked(events.peaksReady.listen).mockImplementation(((cb: typeof ready) => {
+      ready = cb;
+      return Promise.resolve(() => undefined);
+    }) as never);
+    vi.mocked(events.peaksError.listen).mockResolvedValue(() => undefined);
+    await peaksService.init().ready;
+    const spy = vi.spyOn(peaksService, "requestVisible");
+    render(<Waveform id="a" />);
+    act(() => ready({ payload: { id: "a", peaks: [-1, 1], duration: 10 } }));
+    spy.mockClear();
+    act(() => peaksService.invalidate(["a"]));
+    expect(spy).toHaveBeenCalledWith("a");
+  });
+
+  it("ширина из провайдера списка минус inset", () => {
+    const { container } = render(
+      <WaveformWidthContext.Provider value={300}>
+        <Waveform id="a" inset={16} />
+      </WaveformWidthContext.Provider>,
+    );
+    expect(container.querySelector("canvas")?.width).toBe(284);
   });
 });

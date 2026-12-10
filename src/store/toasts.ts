@@ -19,33 +19,81 @@ export interface Toast {
 }
 
 export const DEFAULT_TOAST_TIMEOUT_MS = 5000;
+/** В стеке не больше стольких тостов: самые старые вытесняются. */
+export const MAX_TOASTS = 4;
 
 export interface ToastsState {
   toasts: Toast[];
+  /** Тост с тем же текстом и видом не дублируется: у существующего продлевается таймер. */
   push: (opts: ToastOptions) => number;
   dismiss: (id: number) => void;
+  /** Остановить таймер (наведение, фокус). */
+  pause: (id: number) => void;
+  /** Запустить таймер заново на оставшееся время. */
+  resume: (id: number) => void;
+}
+
+interface Timer {
+  timeoutMs: number;
+  remaining: number;
+  startedAt: number;
+  handle: ReturnType<typeof setTimeout> | null;
 }
 
 let nextId = 1;
-const timers = new Map<number, ReturnType<typeof setTimeout>>();
+const timers = new Map<number, Timer>();
 
-export const useToastsStore = create<ToastsState>()((set, get) => ({
-  toasts: [],
-  push: ({ message, kind = "info", action, timeoutMs = DEFAULT_TOAST_TIMEOUT_MS }) => {
-    const id = nextId++;
-    set((s) => ({ toasts: [...s.toasts, { id, message, kind, action }] }));
-    if (timeoutMs > 0) timers.set(id, setTimeout(() => get().dismiss(id), timeoutMs));
-    return id;
-  },
-  dismiss: (id) => {
-    const timer = timers.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timers.delete(id);
-    }
-    set((s) => (s.toasts.some((t) => t.id === id) ? { toasts: s.toasts.filter((t) => t.id !== id) } : s));
-  },
-}));
+export const useToastsStore = create<ToastsState>()((set, get) => {
+  const start = (id: number, t: Timer, ms: number) => {
+    if (t.handle !== null) clearTimeout(t.handle);
+    t.remaining = ms;
+    t.startedAt = Date.now();
+    t.handle = ms > 0 ? setTimeout(() => get().dismiss(id), ms) : null;
+  };
+
+  return {
+    toasts: [],
+    push: ({ message, kind = "info", action, timeoutMs = DEFAULT_TOAST_TIMEOUT_MS }) => {
+      const dup = get().toasts.find((t) => t.message === message && t.kind === kind);
+      if (dup) {
+        const t = timers.get(dup.id);
+        // Если тост сейчас на паузе (под курсором), он остаётся на паузе с полным временем.
+        if (t) {
+          if (t.handle === null && t.remaining > 0) t.remaining = t.timeoutMs;
+          else start(dup.id, t, t.timeoutMs);
+        }
+        return dup.id;
+      }
+      const id = nextId++;
+      const t: Timer = { timeoutMs, remaining: timeoutMs, startedAt: Date.now(), handle: null };
+      timers.set(id, t);
+      start(id, t, timeoutMs);
+      set((s) => ({ toasts: [...s.toasts, { id, message, kind, action }] }));
+      for (const old of get().toasts.slice(0, -MAX_TOASTS)) get().dismiss(old.id);
+      return id;
+    },
+    dismiss: (id) => {
+      const t = timers.get(id);
+      if (t) {
+        if (t.handle !== null) clearTimeout(t.handle);
+        timers.delete(id);
+      }
+      set((s) => (s.toasts.some((x) => x.id === id) ? { toasts: s.toasts.filter((x) => x.id !== id) } : s));
+    },
+    pause: (id) => {
+      const t = timers.get(id);
+      if (!t || t.handle === null) return;
+      clearTimeout(t.handle);
+      t.handle = null;
+      t.remaining = Math.max(0, t.remaining - (Date.now() - t.startedAt));
+    },
+    resume: (id) => {
+      const t = timers.get(id);
+      if (!t || t.handle !== null || t.timeoutMs <= 0) return;
+      start(id, t, t.remaining > 0 ? t.remaining : t.timeoutMs);
+    },
+  };
+});
 
 /** Показывает тост; возвращает его id (для `useToastsStore.getState().dismiss`). */
 export function pushToast(opts: ToastOptions): number {

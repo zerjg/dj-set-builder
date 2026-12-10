@@ -67,6 +67,8 @@ export interface TracksState {
    * очереди, что и `upsertTracks`; запоминаются, поэтому позднее пришедшие теги их не затрут.
    */
   setDurations: (durations: Readonly<Record<TrackId, number>>) => void;
+  /** Файл трека изменился: забыть запомненную точную длительность (пики устарели). */
+  forgetExact: (ids: readonly TrackId[]) => void;
   /** Немедленно применяет очередь (тесты, `applyScan`). */
   flushTracks: () => void;
   /** Чистка реестра от треков библиотеки без ссылок (применяет очередь перед чисткой). */
@@ -112,6 +114,12 @@ export const useTracksStore = create<TracksState>()((set, get) => {
         exact[id] = d;
       }
       timer ??= setTimeout(flush, FLUSH_INTERVAL_MS);
+    },
+    forgetExact: (ids) => {
+      for (const id of ids) {
+        delete exact[id];
+        delete durationQueue[id];
+      }
     },
     flushTracks: flush,
     pruneLibrary: (keepIds, isReferenced) => {

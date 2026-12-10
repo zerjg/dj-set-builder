@@ -74,10 +74,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(library::LibraryState::new())
         // D-18: новая загрузка страницы главного окна (в том числе перезагрузка) — новая сессия UI.
-        // Останавливаем сканирование, теги, слежение и опрос, счётчик `scan_id` обнуляется.
+        // Останавливаем сканирование, теги, слежение и опрос, счётчик `scan_id` обнуляется;
+        // плеер останавливается, устройство — системное, очереди пиков очищаются.
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
                 webview.state::<library::LibraryState>().reset();
+                audio::reset(webview.app_handle());
             }
         })
         .invoke_handler(builder.invoke_handler())

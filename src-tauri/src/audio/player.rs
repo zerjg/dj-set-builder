@@ -1,21 +1,29 @@
-//! Плеер и аудиоустройства (PLY-01…09, NFR-03). Команды — контракт в `super`.
+//! Плеер и аудиоустройства (PLY-01…10, NFR-03, D-21, D-22). Команды — контракт в `super`.
 //!
 //! Архитектура: поток-движок владеет аудиопотоком (`!Send`) и текущим треком; команды Tauri
 //! отправляют ему замыкания через канал и ждут ответ с таймаутом в `spawn_blocking`.
-//! Событие `player:state` — ~10 раз/с во время воспроизведения и сразу при любом изменении;
+//! Файл открывается и декодер готовится в потоке команды, вне движка (D-22): движку уходят
+//! «начало загрузки, запрос N» (сразу `loading = true`) и затем готовый декодер с тем же N;
+//! устаревшие запросы отбрасываются ошибкой `Superseded` (UI её игнорирует).
+//! `player:state` — ~10 раз/с во время воспроизведения и сразу при любом изменении;
 //! при доигрывании сначала `player:state` (playing=false, position=duration), затем `player:ended`.
+//! Паника внутри движка (задача или tick) не убивает поток: трек сбрасывается, уходит `player:state`.
 
 mod backend;
 mod logic;
+mod source;
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use self::backend::RodioBackend;
-use self::logic::{engine_unavailable, Out, PlayerCore};
+use self::logic::{engine_unavailable, Backend, Out, PlayerCore};
 use super::{AudioDevice, DeviceLostEvent, PlayerEndedEvent};
 use crate::model::{AppError, AppErrorCode, TrackId};
 
@@ -24,6 +32,8 @@ type Job = Box<dyn FnOnce(&mut Core) + Send>;
 
 const TICK: Duration = Duration::from_millis(100);
 const DEVICE_POLL: Duration = Duration::from_secs(2);
+/// Потолок интервала опроса, пока устройств нет вовсе.
+const DEVICE_POLL_MAX: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Управляющий дескриптор движка (состояние Tauri).
@@ -33,23 +43,58 @@ pub struct PlayerHandle {
 }
 
 impl PlayerHandle {
+    /// Выполнить `f` в потоке движка и дождаться результата. Если ответ не пришёл за
+    /// `REPLY_TIMEOUT`, задача помечается отменённой: когда движок до неё доберётся, она не выполнится.
     fn call<T, F>(&self, f: F) -> Result<T, AppError>
     where
         T: Send + 'static,
         F: FnOnce(&mut Core) -> Result<T, AppError> + Send + 'static,
     {
         let (rtx, rrx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
         let job: Job = Box::new(move |core| {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
             let _ = rtx.send(f(core));
         });
         self.tx.send(job).map_err(|_| engine_unavailable())?;
         match rrx.recv_timeout(REPLY_TIMEOUT) {
             Ok(r) => r,
-            Err(RecvTimeoutError::Timeout) => Err(AppError::new(
-                AppErrorCode::Internal,
-                "Аудиодвижок не отвечает",
-            )),
+            Err(RecvTimeoutError::Timeout) => {
+                cancelled.store(true, Ordering::SeqCst);
+                Err(AppError::new(
+                    AppErrorCode::Internal,
+                    "Аудиодвижок не отвечает",
+                ))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(engine_unavailable()),
+        }
+    }
+
+    /// PLY-02, PLY-10, D-22: открытие файла вне движка, с номером запроса.
+    fn open_and_play(&self, id: TrackId, position: f64) -> Result<(), AppError> {
+        let id_begin = id.clone();
+        let req = self.call(move |c| Ok(c.begin_load(&id_begin, position)))?;
+        let prepared = RodioBackend::prepare(&id, position);
+        self.call(move |c| c.finish_load(req, &id, position, prepared))
+    }
+
+    fn toggle(&self) -> Result<(), AppError> {
+        match self.call(|c| Ok(c.toggle()))? {
+            Some((id, position)) => self.open_and_play(id, position),
+            None => Ok(()),
+        }
+    }
+
+    fn seek(&self, position: f64) -> Result<(), AppError> {
+        match self.call(move |c| Ok(c.begin_seek(position)))? {
+            Some((req, id, target)) => {
+                let prepared = RodioBackend::prepare(&id, target);
+                self.call(move |c| c.finish_seek(req, target, prepared))
+            }
+            None => Ok(()),
         }
     }
 }
@@ -70,18 +115,32 @@ fn emit(app: &AppHandle, events: Vec<Out>) {
     }
 }
 
+/// Выполнить шаг движка; при панике сбросить трек (`player:state` уходит из `recover_from_panic`).
+fn guarded<R>(core: &mut Core, f: impl FnOnce(&mut Core) -> R) -> Option<R> {
+    match catch_unwind(AssertUnwindSafe(|| f(core))) {
+        Ok(r) => Some(r),
+        Err(_) => {
+            core.recover_from_panic();
+            None
+        }
+    }
+}
+
 fn engine_loop(app: AppHandle, rx: mpsc::Receiver<Job>) {
     let mut backend = RodioBackend::new();
     // Открываем выход заранее: первый play не платит за открытие потока (NFR-03).
-    let _ = logic::Backend::open_device(&mut backend, None);
+    // Если играть никто не начнёт, выход закроется по простою (D-21).
+    let _ = backend.open_device(None);
     let mut core = PlayerCore::new(backend);
     let mut next_tick = Instant::now() + TICK;
     let mut next_poll = Instant::now() + DEVICE_POLL;
+    let mut poll_interval = DEVICE_POLL;
+    let mut no_devices = false;
     loop {
         let wait = next_tick.saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(job) => {
-                job(&mut core);
+                guarded(&mut core, |c| job(c));
                 emit(&app, core.take_events());
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -90,10 +149,17 @@ fn engine_loop(app: AppHandle, rx: mpsc::Receiver<Job>) {
         let now = Instant::now();
         if now >= next_tick {
             next_tick = now + TICK;
-            core.tick();
-            if now >= next_poll || core.needs_device_check() {
-                next_poll = now + DEVICE_POLL;
-                core.check_devices();
+            guarded(&mut core, |c| c.tick(now));
+            // Ошибка потока ускоряет проверку, но не при отсутствии устройств (там backoff).
+            if now >= next_poll || (!no_devices && core.needs_device_check()) {
+                let found = guarded(&mut core, |c| c.check_devices()).unwrap_or(true);
+                no_devices = !found;
+                poll_interval = if found {
+                    DEVICE_POLL
+                } else {
+                    (poll_interval * 2).min(DEVICE_POLL_MAX)
+                };
+                next_poll = now + poll_interval;
             }
             emit(&app, core.take_events());
         }
@@ -112,6 +178,14 @@ pub fn init(app: &tauri::AppHandle) {
     }
 }
 
+/// D-18: новая сессия UI (загрузка страницы) — стоп, трек забыт, устройство — системное;
+/// уходит пустой `player:state`. Не ждёт движок.
+pub fn reset(app: &tauri::AppHandle) {
+    if let Some(h) = app.try_state::<PlayerHandle>() {
+        let _ = h.tx.send(Box::new(|core: &mut Core| core.reset()));
+    }
+}
+
 fn handle(app: &AppHandle) -> Result<PlayerHandle, AppError> {
     app.try_state::<PlayerHandle>()
         .map(|s| s.inner().clone())
@@ -121,61 +195,68 @@ fn handle(app: &AppHandle) -> Result<PlayerHandle, AppError> {
 async fn run<T, F>(app: &AppHandle, f: F) -> Result<T, AppError>
 where
     T: Send + 'static,
-    F: FnOnce(&mut Core) -> Result<T, AppError> + Send + 'static,
+    F: FnOnce(PlayerHandle) -> Result<T, AppError> + Send + 'static,
 {
     let h = handle(app)?;
-    tauri::async_runtime::spawn_blocking(move || h.call(f))
+    tauri::async_runtime::spawn_blocking(move || f(h))
         .await
         .map_err(|_| engine_unavailable())?
 }
 
+// Устаревший запрос (новый play/seek/stop пришёл раньше) возвращает код `superseded`: UI его игнорирует.
 #[tauri::command]
 pub async fn player_play(app: AppHandle, id: TrackId, position: f64) -> Result<(), AppError> {
-    run(&app, move |c| c.play(&id, position)).await
+    run(&app, move |h| h.open_and_play(id, position)).await
 }
 
 #[tauri::command]
 pub async fn player_toggle(app: AppHandle) -> Result<(), AppError> {
-    run(&app, |c| c.toggle()).await
+    run(&app, |h| h.toggle()).await
 }
 
 #[tauri::command]
 pub async fn player_seek(app: AppHandle, position: f64) -> Result<(), AppError> {
-    run(&app, move |c| c.seek(position)).await
+    run(&app, move |h| h.seek(position)).await
 }
 
 #[tauri::command]
 pub async fn player_stop(app: AppHandle) -> Result<(), AppError> {
-    run(&app, |c| {
-        c.stop();
-        Ok(())
+    run(&app, |h| {
+        h.call(|c| {
+            c.stop();
+            Ok(())
+        })
     })
     .await
 }
 
+// Громкость 0…1 (значение вне диапазона зажимается). Регулятор линейный по `v`, а к сэмплам
+// применяется кривая v·v: так ход регулятора ближе к восприятию громкости, а малые значения тише.
 #[tauri::command]
 pub async fn player_set_volume(app: AppHandle, volume: f64) -> Result<(), AppError> {
-    run(&app, move |c| {
-        c.set_volume(volume);
-        Ok(())
+    run(&app, move |h| {
+        h.call(move |c| {
+            c.set_volume(volume);
+            Ok(())
+        })
     })
     .await
 }
 
 #[tauri::command]
 pub async fn list_audio_devices(app: AppHandle) -> Result<Vec<AudioDevice>, AppError> {
-    run(&app, |c| c.list_devices()).await
+    run(&app, |h| h.call(|c| c.list_devices())).await
 }
 
 #[tauri::command]
 pub async fn set_audio_device(app: AppHandle, name: Option<String>) -> Result<(), AppError> {
-    run(&app, move |c| c.set_device(name)).await
+    run(&app, move |h| h.call(move |c| c.set_device(name))).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::backend::{open_decoder, RodioBackend};
-    use super::logic::PlayerCore;
+    use super::logic::{Backend, PlayerCore};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -234,7 +315,35 @@ mod tests {
         assert_eq!(e.code, crate::model::AppErrorCode::Io);
     }
 
-    /// Ручной прогон с реальным выводом: `cargo test -- --ignored --nocapture real_output`.
+    fn wait_audio(core: &PlayerCore<RodioBackend>, t0: Instant) -> Option<Duration> {
+        while t0.elapsed() < Duration::from_secs(2) {
+            if core.state().position > 0.0 {
+                return Some(t0.elapsed());
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    fn coreaudiod_assertions() -> String {
+        let out = std::process::Command::new("pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        out.lines()
+            .filter(|l| l.contains("coreaudiod"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn coreaudiod_assertions() -> String {
+        String::new()
+    }
+
+    /// Ручной прогон с реальным выводом (громкость 0.2, звук < 2 с):
+    /// `cargo test real_output -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn real_output_latency_and_controls() {
@@ -244,31 +353,45 @@ mod tests {
         let mut core = PlayerCore::new(RodioBackend::new());
         core.set_volume(0.2);
         // Прогрев потока, как при старте приложения.
-        let _ = super::logic::Backend::open_device(core.backend_mut(), None);
+        let _ = Backend::open_device(core.backend_mut(), None);
         let t0 = Instant::now();
         core.play(&id, 0.0).expect("play");
         let t_cmd = t0.elapsed();
-        let mut t_audio = None;
-        while t0.elapsed() < Duration::from_secs(2) {
-            if core.state().position > 0.0 {
-                t_audio = Some(t0.elapsed());
-                break;
-            }
-            std::thread::sleep(Duration::from_micros(500));
-        }
-        eprintln!("NFR-03: команда {t_cmd:?}, первый проигранный буфер {t_audio:?}");
-        std::thread::sleep(Duration::from_millis(300));
-        core.toggle().unwrap();
-        // Пауза применяется в ближайшем 5-мс шаге потока вывода.
-        std::thread::sleep(Duration::from_millis(30));
+        eprintln!(
+            "NFR-03 (выход открыт): команда {t_cmd:?}, первый проигранный буфер {:?}",
+            wait_audio(&core, t0)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        eprintln!("pmset (играет): {}", coreaudiod_assertions());
+        assert!(core.toggle().is_none());
+        // Пауза: затухание 8 мс, дальше позиция стоит.
+        std::thread::sleep(Duration::from_millis(60));
         let p1 = core.state().position;
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(core.state().position, p1, "на паузе позиция стоит");
         core.seek(0.5).unwrap();
         assert!((core.state().position - 0.5).abs() < 0.05);
-        core.toggle().unwrap();
+        assert!(!core.state().loading && !core.state().playing);
+        assert!(core.toggle().is_none());
         std::thread::sleep(Duration::from_millis(300));
         assert!(core.state().position > 0.6);
+
+        // D-21: простой 30 с (время подменяем), выход закрывается, затем первый звук после простоя.
+        core.toggle();
+        let now = Instant::now();
+        core.tick(now);
+        core.tick(now + Duration::from_secs(31));
+        assert!(!Backend::is_open(core.backend_mut()), "выход закрыт");
+        std::thread::sleep(Duration::from_millis(1500));
+        eprintln!("pmset (выход закрыт): {}", coreaudiod_assertions());
+        let t1 = Instant::now();
+        core.play(&id, 0.0).expect("play после простоя");
+        eprintln!(
+            "NFR-03 (после простоя): команда {:?}, первый проигранный буфер {:?}",
+            t1.elapsed(),
+            wait_audio(&core, t1)
+        );
+        std::thread::sleep(Duration::from_millis(300));
         core.stop();
     }
 }

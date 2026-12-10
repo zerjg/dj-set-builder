@@ -105,6 +105,48 @@ pub fn write(dir: &Path, key: u64, path: &str, duration: f64, peaks: &[i8]) -> s
     res
 }
 
+fn is_entry(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("peaks")
+}
+
+/// Уборка при запуске: если записей больше `max`, удаляются самые старые по mtime. Возвращает число
+/// удалённых. Ошибки отдельных файлов пропускаются.
+pub fn trim(dir: &Path, max: usize) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| is_entry(&e.path()))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if entries.len() <= max {
+        return 0;
+    }
+    entries.sort();
+    let excess = entries.len() - max;
+    entries
+        .into_iter()
+        .take(excess)
+        .filter(|(_, p)| std::fs::remove_file(p).is_ok())
+        .count()
+}
+
+/// Очистка кэша по файлам: временные (`.tmp`, их пишет воркер) и занятые файлы (ошибки на Windows)
+/// пропускаются без ошибки. Пустую папку убираем, если получилось.
+pub fn clear_dir(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if is_entry(&p) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// LRU фиксированной ёмкости (линейный порядок: на 500 элементах этого достаточно).
 pub struct Lru<V> {
     cap: usize,
@@ -260,5 +302,40 @@ mod tests {
         assert_eq!(l.len(), 2);
         l.clear();
         assert_eq!(l.len(), 0);
+    }
+
+    #[test]
+    fn trim_removes_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        for k in 0..5u64 {
+            write(dir.path(), k, "/a", 1.0, &sample()).unwrap();
+            let f = std::fs::File::options()
+                .write(true)
+                .open(file_path(dir.path(), k))
+                .unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + k))
+                .unwrap();
+        }
+        std::fs::write(dir.path().join("x.peaks.tmp"), b"t").unwrap();
+        assert_eq!(trim(dir.path(), 5), 0);
+        assert_eq!(trim(dir.path(), 3), 2);
+        assert!(read(dir.path(), 0, "/a").is_none());
+        assert!(read(dir.path(), 1, "/a").is_none());
+        assert!(read(dir.path(), 2, "/a").is_some());
+        assert!(read(dir.path(), 4, "/a").is_some());
+        assert!(dir.path().join("x.peaks.tmp").exists());
+        assert_eq!(trim(&dir.path().join("none"), 1), 0);
+    }
+
+    #[test]
+    fn clear_skips_tmp_and_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("peaks");
+        write(&sub, 1, "/a", 1.0, &sample()).unwrap();
+        std::fs::write(sub.join("2.peaks.tmp"), b"t").unwrap();
+        clear_dir(&sub);
+        assert!(read(&sub, 1, "/a").is_none());
+        assert!(sub.join("2.peaks.tmp").exists());
+        clear_dir(&dir.path().join("nope")); // не паникует
     }
 }
