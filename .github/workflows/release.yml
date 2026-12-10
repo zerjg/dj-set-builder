@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  create-release:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches app version
+        id: version
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Тег $GITHUB_REF_NAME не совпадает с версией в src-tauri/tauri.conf.json (v$version). Поправьте версию или тег."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create or reuse draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Повторный запуск по тому же тегу: переиспользуем существующий draft.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\" and .draft) | .id" | head -n1)
+          if [ -z "$id" ]; then
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
+              -f tag_name="$GITHUB_REF_NAME" \
+              -f name="DJ Set Builder v$VERSION" \
+              -f body='Неподписанные сборки. macOS - открыть через правый клик -> «Открыть»; Windows - SmartScreen -> «Подробнее» -> «Выполнить в любом случае».' \
+              -F draft=true -F prerelease=false --jq .id)
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Release (${{ matrix.os }})
+    needs: create-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target universal-apple-darwin -- --locked
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: windows-latest
+            args: -- --locked
+            rust_targets: ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build and upload to draft release
+        id: tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Бэклог: подпись (SPEC §11). Сейчас сборки неподписанные.
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+      # Portable zip: tauri-action его не делает, собираем из release-бинаря.
+      # Загружаем в тот же draft-релиз по release_id через REST API:
+      # `gh release upload <tag>` для draft-релизов (тега ещё может не быть
+      # в API) ненадёжен. Идемпотентно: одноимённый ассет удаляется заранее.
+      - name: Build portable zip (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.tauri.outputs.appVersion }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          rel=src-tauri/target/release
+          exe="$rel/dj-set-builder.exe"
+          if [ ! -f "$exe" ]; then
+            # Запасной вариант: единственный .exe в корне target/release
+            # (build-скрипты лежат в build/ и deps/, не в корне).
+            mapfile -t found < <(find "$rel" -maxdepth 1 -name '*.exe' -type f)
+            if [ "${#found[@]}" -ne 1 ]; then
+              echo "Ожидался ровно один .exe в $rel, найдено: ${#found[@]}" >&2
+              printf '%s\n' "${found[@]}" >&2
+              exit 1
+            fi
+            exe="${found[0]}"
+          fi
+          name="DJ-Set-Builder_${APP_VERSION}_x64-portable"
+          stage="portable/$name"
+          mkdir -p "$stage"
+          cp "$exe" "$stage/"
+          # Маркер portable-режима (SES-03, D-15): без него сессия хранится в %APPDATA%
+          printf 'DJ Set Builder portable marker - do not delete\r\n' > "$stage/portable"
+          printf '%s\r\n' \
+            'DJ Set Builder (portable)' \
+            '' \
+            'Сессия хранится в session.json рядом с .exe (рядом лежит файл-маркер portable — не удаляйте его), если папка доступна для записи.' \
+            '' \
+            'Требуется Microsoft Edge WebView2 Runtime. На Windows 11 он уже есть;' \
+            'на Windows 10 его может понадобиться установить с сайта Microsoft.' \
+            > "$stage/README-portable.txt"
+          (cd portable && powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '../$name.zip' -Force")
+          ls -l "$name.zip"
+          # Удаляем одноимённые ассеты (повторный запуск), затем загружаем.
+          for aid in $(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate \
+            --jq ".[] | select(.name == \"$name.zip\") | .id"); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid"
+          done
+          curl --fail -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/zip" \
+            --data-binary "@$name.zip" \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$name.zip"
