@@ -14,12 +14,10 @@ permissions:
 
 jobs:
   check:
-    name: Check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
+    # Временно только Windows: macOS проверяется и собирается локально,
+    # а минуты macOS-раннеров в приватном репозитории дорогие (SPEC §11).
+    name: Check (windows-latest)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -48,13 +46,11 @@ jobs:
       - name: Frontend tests
         run: npm test
 
-      # fmt не зависит от ОС — достаточно macOS.
       - name: cargo fmt
-        if: runner.os == 'macOS'
         working-directory: src-tauri
         run: cargo fmt --check
 
-      # clippy на обеих ОС: cfg(windows)/cfg(macos)-код проверяется только там.
+      # cfg(windows)-код проверяется только здесь; cfg(macos) — локально.
       - name: cargo clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets --locked -- -D warnings
@@ -64,9 +60,9 @@ jobs:
         run: cargo test --locked
 
       # Биндинги tauri-specta должны быть закоммичены актуальными.
-      # Только macOS (LF, один источник правды).
+      # Рабочая копия в LF на всех ОС (.gitattributes).
       - name: Check bindings are up to date
-        if: runner.os == 'macOS'
+        shell: bash
         run: |
           npm run bindings
           git diff --exit-code src/ipc/bindings.ts

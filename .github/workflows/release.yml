@@ -42,7 +42,7 @@ jobs:
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
               -f tag_name="$GITHUB_REF_NAME" \
               -f name="DJ Set Builder v$VERSION" \
-              -f body='Неподписанные сборки. macOS - открыть через правый клик -> «Открыть»; Windows - SmartScreen -> «Подробнее» -> «Выполнить в любом случае».' \
+              -f body='Неподписанная сборка для Windows: SmartScreen -> «Подробнее» -> «Выполнить в любом случае».' \
               -F draft=true -F prerelease=false --jq .id)
           fi
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
@@ -54,10 +54,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Временно только Windows (SPEC §11). Чтобы вернуть macOS, добавить:
+        # - os: macos-latest
+        #   args: --target universal-apple-darwin -- --locked
+        #   rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
         include:
-          - os: macos-latest
-            args: --target universal-apple-darwin -- --locked
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
           - os: windows-latest
             args: -- --locked
             rust_targets: ''
