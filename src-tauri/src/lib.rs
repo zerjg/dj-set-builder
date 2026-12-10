@@ -1,11 +1,22 @@
 mod app_info;
+pub mod library;
+pub mod model;
 mod window_guard;
 
 use tauri_plugin_window_state::StateFlags;
-use tauri_specta::{collect_commands, Builder};
+use tauri_specta::{collect_commands, collect_events, Builder};
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![app_info::app_info])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            app_info::app_info,
+            library::pick_library_root,
+            library::scan_library,
+        ])
+        .events(collect_events![
+            library::LibraryMetaEvent,
+            library::LibraryChangedEvent,
+        ])
 }
 
 /// Экспорт TS-биндингов. Только из каталога проекта (в debug-сборке и тестах),

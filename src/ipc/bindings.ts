@@ -9,6 +9,14 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	pickLibraryRoot: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_library_root", undefined, options),
+	scanLibrary: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<LibraryScan_Serialize>("scan_library", { root }, options),
+};
+
+/** Events */
+export const events = {
+	libraryChanged: makeEvent<LibraryChangedEvent_Serialize, LibraryChangedEvent_Deserialize>("library:changed"),
+	libraryMeta: makeEvent<LibraryMetaEvent_Serialize, LibraryMetaEvent_Deserialize>("library:meta"),
 };
 
 /** Built-in Tauri events */
@@ -48,10 +56,132 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  Ошибка команды. `message` — для пользователя, по-русски. */
+export type AppError = {
+	code: AppErrorCode,
+	message: string,
+};
+
+export type AppErrorCode = 
+/**  Путь не существует. */
+"notFound" | 
+/**  Путь не является папкой. */
+"notADirectory" | 
+/**  Нет прав доступа. */
+"permissionDenied" | 
+/**  Прочая ошибка ввода-вывода. */
+"io" | 
+/**  Внутренняя ошибка. */
+"internal";
+
 /**  Сведения о приложении для проверки IPC. */
 export type AppInfo = {
 	version: string,
 	os: string,
+};
+
+/**  Узел дерева библиотеки (SPEC §7, LIB-02). */
+export type FolderNode = {
+	name: string,
+	path: string,
+	folders: FolderNode[],
+	files: string[],
+};
+
+export type LibraryChangedEvent = LibraryChangedEvent_Serialize | LibraryChangedEvent_Deserialize;
+
+export type LibraryChangedEvent_Deserialize = {
+	scanId: number,
+	tree: FolderNode,
+	added: Track_Deserialize[],
+	removed: string[],
+};
+
+export type LibraryChangedEvent_Serialize = {
+	scanId: number,
+	tree: FolderNode,
+	added: Track_Serialize[],
+	removed: string[],
+};
+
+export type LibraryMetaEvent = LibraryMetaEvent_Serialize | LibraryMetaEvent_Deserialize;
+
+export type LibraryMetaEvent_Deserialize = {
+	scanId: number,
+	tracks: Track_Deserialize[],
+};
+
+export type LibraryMetaEvent_Serialize = {
+	scanId: number,
+	tracks: Track_Serialize[],
+};
+
+/**  Результат `scan_library`. */
+export type LibraryScan = LibraryScan_Serialize | LibraryScan_Deserialize;
+
+/**  Результат `scan_library`. */
+export type LibraryScan_Deserialize = {
+	/**  Номер сканирования, растёт с каждым вызовом `scan_library`. */
+	scanId: number,
+	/**  Корень в нормализованном виде (D-17). */
+	root: string,
+	tree: FolderNode,
+	tracks: Track_Deserialize[],
+};
+
+/**  Результат `scan_library`. */
+export type LibraryScan_Serialize = {
+	/**  Номер сканирования, растёт с каждым вызовом `scan_library`. */
+	scanId: number,
+	/**  Корень в нормализованном виде (D-17). */
+	root: string,
+	tree: FolderNode,
+	tracks: Track_Serialize[],
+};
+
+/**  Трек (SPEC §7). Необязательные поля в TS — `T | null` (D-17). */
+export type Track = Track_Serialize | Track_Deserialize;
+
+export type TrackSource = "library" | "external";
+
+export type TrackStatus = "ok" | "missing";
+
+/**  Трек (SPEC §7). Необязательные поля в TS — `T | null` (D-17). */
+export type Track_Deserialize = {
+	id: string,
+	/**  Абсолютный путь в нативном формате ОС. */
+	path: string,
+	/**  Размер в байтах. В TS — `number` (точно до 2^53), без BigInt. */
+	size: number,
+	/**  Время изменения, unix ms. В TS — `number`. */
+	mtime: number,
+	source: TrackSource,
+	title?: string | null,
+	artist?: string | null,
+	/**  Длительность, секунды. */
+	duration?: number | null,
+	bpm?: number | null,
+	key?: string | null,
+	status: TrackStatus,
+};
+
+/**  Трек (SPEC §7). Необязательные поля в TS — `T | null` (D-17). */
+export type Track_Serialize = {
+	id: string,
+	/**  Абсолютный путь в нативном формате ОС. */
+	path: string,
+	/**  Размер в байтах. В TS — `number` (точно до 2^53), без BigInt. */
+	size: number,
+	/**  Время изменения, unix ms. В TS — `number`. */
+	mtime: number,
+	source: TrackSource,
+	title: string | null,
+	artist: string | null,
+	/**  Длительность, секунды. */
+	duration: number | null,
+	bpm: number | null,
+	key: string | null,
+	status: TrackStatus,
 };
 
 /* Tauri Specta runtime */
