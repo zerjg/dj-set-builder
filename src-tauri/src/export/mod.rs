@@ -1,5 +1,5 @@
 //! Экспорт M3U и M3U8 (EXP-01…07, EXP-10…12).
-use crate::library::path::is_same_or_under;
+use crate::library::path::{is_same_or_under, path_to_id};
 use crate::model::{AppError, AppErrorCode, ExportStructure, Section, Track, TrackId, TrackStatus};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -43,6 +43,7 @@ pub struct ExportRequest {
     pub overwrite: bool,
     #[serde(default)]
     pub with_tracks: bool,
+    pub relative_paths: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -145,12 +146,16 @@ fn short_component(name: &str) -> String {
 fn export_with_tracks(
     dir: &Path,
     name: &str,
-    structure: ExportStructure,
-    extension: &str,
+    req: &ExportRequest,
     all: &[&Track],
     groups: &[SectionTracks<'_>],
     skipped: u32,
 ) -> Result<ExportReport, AppError> {
+    let structure = req.structure;
+    let extension = req.format.extension();
+    let relative_paths = req
+        .relative_paths
+        .unwrap_or(matches!(req.format, ExportFormat::M3u8));
     if structure == ExportStructure::Sections && groups.is_empty() {
         return Ok(ExportReport {
             written: vec![],
@@ -181,12 +186,25 @@ fn export_with_tracks(
                 .and_then(|s| s.to_str())
                 .unwrap_or_default();
             let file = format!("{:04} {stem}.{extension}", index + 1);
+            let destination = tracks.join(&file);
+            let playlist_path = if relative_paths {
+                format!("Tracks/{file}")
+            } else {
+                path_to_id(&destination)
+                    .filter(|path| !path.contains(['\n', '\r']))
+                    .ok_or_else(|| {
+                        error(format!(
+                            "Недопустимый путь к копии трека: {}",
+                            destination.display()
+                        ))
+                    })?
+            };
             File::open(source)
                 .and_then(|mut source| {
-                    std::io::copy(&mut source, &mut File::create_new(tracks.join(&file))?)
+                    std::io::copy(&mut source, &mut File::create_new(destination)?)
                 })
                 .map_err(|e| error(format!("Не удалось скопировать {}: {e}", source.display())))?;
-            copies.push(format!("Tracks/{file}"));
+            copies.push(playlist_path);
         }
     }
     let mut playlists = Vec::new();
@@ -312,18 +330,10 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
             groups.push((index, section, group));
         }
     }
-    let extension = req.format.extension();
     if req.with_tracks {
-        return export_with_tracks(
-            &dir,
-            &name,
-            req.structure,
-            extension,
-            &all,
-            &groups,
-            skipped,
-        );
+        return export_with_tracks(&dir, &name, &req, &all, &groups, skipped);
     }
+    let extension = req.format.extension();
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     if matches!(req.structure, ExportStructure::Full | ExportStructure::Both) {
         files.push((
@@ -502,6 +512,7 @@ mod tests {
             tracks: BTreeMap::from([("a".into(), track)]),
             overwrite: false,
             with_tracks: false,
+            relative_paths: None,
         }
     }
     #[test]
@@ -559,6 +570,7 @@ mod tests {
         let mut req = fixture(temp.path());
         req.with_tracks = true;
         req.format = ExportFormat::M3u;
+        req.relative_paths = Some(true);
         let original = temp.path().join("музыка.mp3");
         let other_dir = temp.path().join("ещё");
         fs::create_dir(&other_dir).unwrap();
@@ -619,6 +631,42 @@ mod tests {
         let sections_only = export(req, None).unwrap();
         assert_eq!(sections_only.copied_tracks, 4);
         assert_eq!(sections_only.written.len(), 2);
+    }
+
+    #[test]
+    fn m3u_with_tracks_defaults_to_absolute_paths_to_the_exported_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut req = fixture(temp.path());
+        req.format = ExportFormat::M3u;
+        req.with_tracks = true;
+        let original = &req.tracks["a"].path;
+        let report = export(req.clone(), None).unwrap();
+        assert_eq!(report.copied_tracks, 2);
+        assert_eq!(report.written.len(), 2);
+        let mut copies_in_full = Vec::new();
+        for (index, file) in report.written.iter().enumerate() {
+            let playlist = Path::new(file);
+            let tracks = playlist.parent().unwrap().join("Tracks");
+            let content = fs::read_to_string(playlist).unwrap();
+            let paths: Vec<_> = content
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .collect();
+            assert_eq!(paths.len(), 2);
+            assert_ne!(paths[0], paths[1]);
+            for path in &paths {
+                let copy = Path::new(path);
+                assert!(copy.is_absolute());
+                assert_ne!(*path, original);
+                assert!(crate::library::path::is_same_or_under(copy, &tracks));
+                assert_eq!(fs::read(copy).unwrap(), b"test");
+            }
+            if index == 0 {
+                copies_in_full.extend(paths.into_iter().map(str::to_owned));
+            } else {
+                assert_eq!(paths, copies_in_full);
+            }
+        }
     }
     #[test]
     fn forbids_library_and_nested_library_folder() {

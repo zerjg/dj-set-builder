@@ -14,6 +14,8 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const [directory, setDirectory] = useState<string | null>(null);
   const [format, setFormat] = useState<ExportFormat>("m3u");
   const [withTracks, setWithTracks] = useState(false);
+  const [relativePathsPreference, setRelativePathsPreference] = useState<boolean | null>(null);
+  const relativePaths = relativePathsPreference ?? (format === "m3u8");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ExportReport | null>(null);
@@ -43,7 +45,10 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       const track = registry[trackId];
       return track ? [[trackId, track] as const] : [];
     })));
-    void run({ directory, libraryRoot: useLibraryStore.getState().root, setName, format, structure, sections, tracks, overwrite: false, withTracks });
+    void run({
+      directory, libraryRoot: useLibraryStore.getState().root, setName, format, structure,
+      sections, tracks, overwrite: false, withTracks, relativePaths,
+    });
   };
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50">
@@ -82,6 +87,12 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
             <input type="checkbox" checked={withTracks} disabled={busy} onChange={(e) => setWithTracks(e.target.checked)} />
             Копировать треки вместе с плейлистом
           </label>
+          {withTracks && (
+            <label className="ml-5 flex items-center gap-2">
+              <input type="checkbox" checked={relativePaths} disabled={busy} onChange={(e) => setRelativePathsPreference(e.target.checked)} />
+              Относительные пути для переноса папки
+            </label>
+          )}
           <div><button type="button" disabled={busy} onClick={() => { void pick(); }} className="rounded border border-border px-3 py-1">Выбрать папку…</button><p className="mt-2 break-all text-sm">{directory ?? "Папка не выбрана"}</p></div>
           {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
           <button type="button" disabled={!directory || busy} onClick={start} className="rounded bg-accent px-3 py-1 text-black disabled:opacity-50">{busy ? "Подождите…" : "Экспортировать"}</button>

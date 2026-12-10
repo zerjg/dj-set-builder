@@ -152,6 +152,7 @@ export type ExportRequest_Deserialize = {
 	tracks: { [key in string]: Track_Deserialize },
 	overwrite: boolean,
 	withTracks?: boolean,
+	relativePaths?: boolean | null,
 };
 
 export type ExportRequest_Serialize = {
@@ -164,6 +165,7 @@ export type ExportRequest_Serialize = {
 	tracks: { [key in string]: Track_Serialize },
 	overwrite: boolean,
 	withTracks: boolean,
+	relativePaths: boolean | null,
 };
 
 export type ExportStructure = "full" | "sections" | "both";

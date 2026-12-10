@@ -50,5 +50,19 @@ it("передаёт выбранный M3U8 и флаг копирования,
   await userEvent.click(screen.getByRole("button", { name: "Экспортировать" }));
   expect(exportSet.mock.calls[0]?.[0].withTracks).toBe(true);
   expect(exportSet.mock.calls[0]?.[0].format).toBe("m3u8");
+  expect(exportSet.mock.calls[0]?.[0].relativePaths).toBe(true);
   expect(await screen.findByText("Скопировано треков: 3.")).toBeInTheDocument();
+});
+
+it("по умолчанию использует абсолютные пути в M3U с копиями", async () => {
+  vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
+  const exportSet = vi.spyOn(commands, "exportSet").mockResolvedValue({
+    written: ["/export/Сет - test/Весь сет.m3u"], conflicts: [], skipped: 0, copiedTracks: 2,
+  });
+  render(<ExportDialog onClose={vi.fn()} />);
+  await userEvent.click(screen.getByRole("checkbox", { name: /Копировать треки/ }));
+  expect(screen.getByRole("checkbox", { name: /Относительные пути/ })).not.toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Экспортировать" }));
+  expect(exportSet.mock.calls[0]?.[0]).toMatchObject({ format: "m3u", withTracks: true, relativePaths: false });
 });
