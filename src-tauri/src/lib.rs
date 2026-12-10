@@ -15,16 +15,16 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             app_info::app_info,
             library::pick_library_root,
             library::scan_library,
-            audio::request_peaks,
-            audio::get_peaks,
-            audio::clear_peaks_cache,
-            audio::player_play,
-            audio::player_toggle,
-            audio::player_seek,
-            audio::player_stop,
-            audio::player_set_volume,
-            audio::list_audio_devices,
-            audio::set_audio_device,
+            audio::peaks::request_peaks,
+            audio::peaks::get_peaks,
+            audio::peaks::clear_peaks_cache,
+            audio::player::player_play,
+            audio::player::player_toggle,
+            audio::player::player_seek,
+            audio::player::player_stop,
+            audio::player::player_set_volume,
+            audio::player::list_audio_devices,
+            audio::player::set_audio_device,
         ])
         .events(collect_events![
             library::LibraryMetaEvent,
@@ -83,6 +83,7 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
+            audio::init(app.handle());
             // Окно в конфиге скрыто; после восстановления состояния проверяем
             // положение относительно мониторов и показываем (UI-05).
             window_guard::ensure_main_visible(app);

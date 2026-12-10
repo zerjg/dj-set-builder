@@ -110,73 +110,15 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
-fn todo_err() -> AppError {
+pub mod peaks;
+pub mod player;
+
+/// Инициализация состояния звука при старте приложения (вызывается из `lib.rs` в `setup`).
+pub fn init(app: &tauri::AppHandle) {
+    peaks::init(app);
+    player::init(app);
+}
+
+pub(crate) fn todo_err() -> AppError {
     AppError::new(AppErrorCode::Internal, "не реализовано")
-}
-
-#[tauri::command]
-pub async fn request_peaks(
-    _app: tauri::AppHandle,
-    ids: Vec<TrackId>,
-    priority: PeaksPriority,
-) -> Result<(), AppError> {
-    let _ = (ids, priority);
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn get_peaks(_app: tauri::AppHandle, id: TrackId) -> Result<Option<Peaks>, AppError> {
-    let _ = id;
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn clear_peaks_cache(_app: tauri::AppHandle) -> Result<(), AppError> {
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn player_play(
-    _app: tauri::AppHandle,
-    id: TrackId,
-    position: f64,
-) -> Result<(), AppError> {
-    let _ = (id, position);
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn player_toggle(_app: tauri::AppHandle) -> Result<(), AppError> {
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn player_seek(_app: tauri::AppHandle, position: f64) -> Result<(), AppError> {
-    let _ = position;
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn player_stop(_app: tauri::AppHandle) -> Result<(), AppError> {
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn player_set_volume(_app: tauri::AppHandle, volume: f64) -> Result<(), AppError> {
-    let _ = volume;
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn list_audio_devices(_app: tauri::AppHandle) -> Result<Vec<AudioDevice>, AppError> {
-    Err(todo_err())
-}
-
-#[tauri::command]
-pub async fn set_audio_device(
-    _app: tauri::AppHandle,
-    name: Option<String>,
-) -> Result<(), AppError> {
-    let _ = name;
-    Err(todo_err())
 }
