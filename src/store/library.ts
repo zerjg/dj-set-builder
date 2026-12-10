@@ -1,8 +1,8 @@
-import type { StateSnapshot } from "react-virtuoso";
 import { create } from "zustand";
 import { commands, events } from "@/ipc";
 import type { LibraryChangedEvent, LibraryMetaEvent, LibraryScan } from "@/ipc";
-import { collectFileIds } from "@/lib/tree";
+import type { ListSnapshot } from "@/lib/listSnapshot";
+import { collectFileIds, pruneExpanded } from "@/lib/tree";
 import { useTracksStore } from "@/store/tracks";
 import type { FolderNode, Track } from "@/types";
 
@@ -34,15 +34,15 @@ export interface LibraryState {
   lastScanId: number;
   /** D-18: `scanId` запроса, ответа на который ещё нет. */
   pendingScanId: number | null;
-  /** D-18: последнее `library:changed` для `pendingScanId`, применяется после `applyScan`. */
-  pendingChanged: LibraryChangedEvent | null;
+  /** D-18: все `library:changed` для `pendingScanId` по порядку прихода; применяются после `applyScan`. */
+  pendingChanged: LibraryChangedEvent[];
   /** Состояние списка Virtuoso на время сворачивания панели (UI, не сериализуется). */
-  listState: StateSnapshot | null;
+  listState: ListSnapshot | null;
   /** Пути раскрытых папок (§9.1 `ui.expandedFolders`). */
   expandedFolders: string[];
   toggleFolder: (path: string) => void;
   setExpanded: (path: string, v: boolean) => void;
-  setListState: (s: StateSnapshot | null) => void;
+  setListState: (s: ListSnapshot | null) => void;
   /** LIB-01/06: диалог выбора папки, затем сканирование. Отмена диалога ничего не меняет. */
   chooseRoot: () => Promise<void>;
   /** LIB-06: повторное сканирование текущего корня. */
@@ -68,6 +68,7 @@ function isSuperseded(e: unknown): boolean {
 }
 
 export const SUBSCRIBE_ERROR = "Не удалось подписаться на обновления библиотеки";
+export const SCAN_START_ERROR = "Не удалось начать сканирование, повторите";
 
 export function withExpanded(list: readonly string[], path: string, value?: boolean): string[] {
   const has = list.includes(path);
@@ -96,12 +97,49 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     useTracksStore.getState().pruneLibrary(collectFileIds(tree), () => false);
   };
 
-  const applyChangedNow = (evt: LibraryChangedEvent) => {
+  const applyChangedNow = (evt: LibraryChangedEvent, prune = true) => {
     const tracks = useTracksStore.getState();
-    if (evt.rootAvailable) tracks.upsertTracks(evt.added);
-    set({ tree: evt.tree, rootAvailable: evt.rootAvailable });
+    if (evt.rootAvailable) {
+      // Сначала очередь (в т.ч. теги из `meta`), чтобы `added` не затёр уже загруженные теги.
+      tracks.flushTracks();
+      tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, evt.added));
+    }
+    set((s) => ({
+      tree: evt.tree,
+      rootAvailable: evt.rootAvailable,
+      ...(evt.rootAvailable
+        ? {
+            expandedFolders: pruneExpanded(s.expandedFolders, evt.tree),
+            error: s.error === SUBSCRIBE_ERROR ? s.error : null,
+          }
+        : {}),
+    }));
     // При недоступном корне дерево — последнее известное: реестр не чистим.
-    if (evt.rootAvailable) pruneRegistry(evt.tree);
+    if (evt.rootAvailable && prune) pruneRegistry(evt.tree);
+  };
+
+  /** Применяет ответ сканирования без чистки реестра (её делает вызывающий). */
+  const applyScanNow = (scan: LibraryScan) => {
+    const tracks = useTracksStore.getState();
+    tracks.flushTracks();
+    tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, scan.tracks));
+    tracks.flushTracks();
+    set((s) => {
+      const rootChanged = s.root !== null && s.root !== scan.root;
+      return {
+        root: scan.root,
+        scanId: scan.scanId,
+        tree: scan.tree,
+        status: "ready",
+        error: null,
+        rootAvailable: true,
+        // LIB-07: смена корня сбрасывает раскрытие и снимок списка; при `root === null` (первый выбор,
+        // восстановление сессии) заранее заданное раскрытие сохраняется, но обрезается по дереву.
+        // `root` выставляется только здесь, поэтому сравнение честное.
+        expandedFolders: rootChanged ? [] : pruneExpanded(s.expandedFolders, scan.tree),
+        ...(rootChanged ? { listState: null } : {}),
+      };
+    });
   };
 
   /** Ошибка операции: без библиотеки — экран ошибки, с библиотекой — плашка поверх неё. */
@@ -112,21 +150,37 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
   const runScan = async (root: string): Promise<void> => {
     const scanId = get().lastScanId + 1;
     // Корень, дерево и раскрытие не трогаем до ответа: при ошибке текущая библиотека остаётся.
-    set({ lastScanId: scanId, pendingScanId: scanId, pendingChanged: null, status: "scanning", error: null });
+    set({ lastScanId: scanId, pendingScanId: scanId, pendingChanged: [], status: "scanning", error: null });
     let scan: LibraryScan;
     try {
       scan = await commands.scanLibrary(root, scanId);
     } catch (e) {
-      if (scanId < get().lastScanId || isSuperseded(e)) return;
-      set({ pendingScanId: null, pendingChanged: null });
-      fail(e);
+      // Ответ на запрос, обогнанный более новым запросом UI, игнорируем.
+      if (scanId < get().lastScanId) return;
+      set({ pendingScanId: null, pendingChanged: [] });
+      // `superseded` для последнего запроса — сбой: «Сканирование…» не должно остаться.
+      if (isSuperseded(e)) {
+        set((s) => ({
+          status: s.tree === null ? "idle" : "ready",
+          picking: false,
+          error: s.tree === null ? null : SCAN_START_ERROR,
+        }));
+      } else {
+        fail(e);
+      }
       return;
     }
     if (scanId < get().lastScanId) return;
-    get().applyScan(scan);
-    const changed = get().pendingChanged;
-    set({ pendingScanId: null, pendingChanged: null });
-    if (changed !== null && changed.scanId === scan.scanId) applyChangedNow(changed);
+    const deferred = get().pendingChanged.filter((c) => c.scanId === scan.scanId);
+    set({ pendingScanId: null, pendingChanged: [] });
+    applyScanNow(scan);
+    let keepTree = scan.tree;
+    for (const evt of deferred) {
+      applyChangedNow(evt, false);
+      if (evt.rootAvailable) keepTree = evt.tree;
+    }
+    // Чистим реестр один раз, по дереву после всех отложенных событий.
+    pruneRegistry(keepTree);
   };
 
   /** Блокирует повторный вход, пока открыт диалог или идёт сканирование; ждёт подписок. */
@@ -134,7 +188,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     if (get().picking) return;
     set({ picking: true });
     try {
-      if (activeInit) await activeInit.ready;
+      // Каждое действие пользователя повторяет подписку, если прошлая не удалась.
+      await (activeInit ?? get().init()).ready;
+      // Подписка восстановлена: ошибка отказа подписки (без библиотеки) больше не актуальна.
+      set((s) => (s.error === SUBSCRIBE_ERROR ? { error: null, status: s.tree === null ? "idle" : s.status } : {}));
       await body();
     } catch (e) {
       // Отказ подписки уже записан в стор, остальное — в консоль.
@@ -154,7 +211,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     picking: false,
     lastScanId: 0,
     pendingScanId: null,
-    pendingChanged: null,
+    pendingChanged: [],
     listState: null,
     expandedFolders: [],
     toggleFolder: (path) => set((s) => ({ expandedFolders: withExpanded(s.expandedFolders, path) })),
@@ -180,24 +237,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         await runScan(root);
       }),
     applyScan: (scan) => {
-      const tracks = useTracksStore.getState();
-      tracks.flushTracks();
-      tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, scan.tracks));
-      tracks.flushTracks();
-      set((s) => {
-        const rootChanged = s.root !== null && s.root !== scan.root;
-        return {
-          root: scan.root,
-          scanId: scan.scanId,
-          tree: scan.tree,
-          status: "ready",
-          error: null,
-          rootAvailable: true,
-          // LIB-07: смена корня сбрасывает раскрытие; при `root === null` (первый выбор, восстановление
-          // сессии) раскрытие сохраняется. `root` выставляется только здесь, поэтому сравнение честное.
-          ...(rootChanged ? { expandedFolders: [], listState: null } : {}),
-        };
-      });
+      applyScanNow(scan);
       pruneRegistry(scan.tree);
     },
     applyMeta: (evt) => {
@@ -207,7 +247,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     },
     applyChanged: (evt) => {
       const { scanId, pendingScanId } = get();
-      if (evt.scanId === pendingScanId) set({ pendingChanged: evt });
+      if (evt.scanId === pendingScanId) set((s) => ({ pendingChanged: [...s.pendingChanged, evt] }));
       else if (evt.scanId === scanId) applyChangedNow(evt);
     },
     init: () => {

@@ -3,8 +3,9 @@ import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from "react-virtuos
 import { CollapsiblePanel } from "@/components/CollapsiblePanel";
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, RefreshIcon } from "@/components/icons";
 import { TrackRow } from "@/components/TrackRow";
+import { pickSnapshot } from "@/lib/listSnapshot";
 import { flattenTree, type Row } from "@/lib/tree";
-import { useLibraryStore } from "@/store/library";
+import { SUBSCRIBE_ERROR, useLibraryStore } from "@/store/library";
 import { useTracksStore } from "@/store/tracks";
 import { useUiStore } from "@/store/ui";
 
@@ -27,11 +28,9 @@ const FolderRow = memo(function FolderRow({
   const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
   const Folder = row.expanded ? FolderOpenIcon : FolderIcon;
   return (
-    // eslint-disable-next-line jsx-a11y/role-supports-aria-props -- уровень вложенности папки (этап 2)
     <button
       type="button"
       aria-expanded={row.expanded}
-      aria-level={row.depth + 1}
       title={row.path}
       onClick={() => onToggle(row.path)}
       className="flex w-full cursor-pointer items-center gap-1.5 pr-2 text-left text-sm hover:bg-panel-2"
@@ -59,13 +58,20 @@ function Tree() {
   const rows = useMemo(() => (tree ? flattenTree(tree, expanded) : []), [tree, expanded]);
   const ref = useRef<VirtuosoHandle>(null);
   // Снимок читается один раз при монтировании (после сворачивания панели список строится заново).
-  const [initialState] = useState(() => useLibraryStore.getState().listState ?? undefined);
+  // Снимок применяется, только если дерево и раскрытие те же (по ссылке), что при съёмке.
+  const [initialState] = useState(() => {
+    const st = useLibraryStore.getState();
+    return pickSnapshot(st.listState, st.tree, st.expandedFolders);
+  });
 
   // Перед размонтированием (панель свёрнута) сохраняем позицию прокрутки и измеренные размеры.
   // Cleanup layout-эффекта родителя выполняется раньше, чем сбрасывается ref Virtuoso.
   useLayoutEffect(
     () => () => {
-      ref.current?.getState((snapshot: StateSnapshot) => useLibraryStore.getState().setListState(snapshot));
+      const { tree: savedTree, expandedFolders: savedExpanded } = useLibraryStore.getState();
+      ref.current?.getState((snapshot: StateSnapshot) =>
+        useLibraryStore.getState().setListState({ snapshot, tree: savedTree, expandedFolders: savedExpanded }),
+      );
     },
     [],
   );
@@ -140,9 +146,15 @@ export function LibraryPanel() {
     body = (
       <div role="alert" className="flex flex-col items-center gap-3 p-4 text-center text-sm">
         <p className="text-text">{error}</p>
-        <button type="button" disabled={picking} onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
-          Выбрать другую папку
-        </button>
+        {error === SUBSCRIBE_ERROR ? (
+          <button type="button" disabled={picking} onClick={() => run(rescan())} className={PRIMARY_BTN}>
+            Повторить
+          </button>
+        ) : (
+          <button type="button" disabled={picking} onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
+            Выбрать другую папку
+          </button>
+        )}
       </div>
     );
   } else if (!hasLibrary && scanning) {

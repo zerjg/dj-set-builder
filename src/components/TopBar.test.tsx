@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { Profiler } from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultSections, useSetStore } from "@/store/set";
@@ -156,6 +157,31 @@ describe("TopBar: Σ по реестру треков", () => {
     useSetStore.setState({ sections });
     render(<TopBar />);
     expect(screen.getByText("3:00")).toBeInTheDocument();
+    useTracksStore.setState({ tracks: {} });
+  });
+
+  it("не перерисовывается, если сумма не изменилась", async () => {
+    const { useTracksStore } = await import("@/store/tracks");
+    const mk = (id: string, duration: number | null) => ({
+      id, path: id, size: 0, mtime: 0, source: "library" as const, title: null, artist: null, duration, bpm: null, key: null, status: "ok" as const,
+    });
+    useTracksStore.setState({ tracks: { a: mk("a", 90) } });
+    const sections = createDefaultSections();
+    sections[0]!.entries = [{ entryId: "1", trackId: "a" }];
+    useSetStore.setState({ sections });
+    const onRender = vi.fn();
+    render(
+      <Profiler id="top" onRender={onRender}>
+        <TopBar />
+      </Profiler>,
+    );
+    const before = onRender.mock.calls.length;
+    act(() => useTracksStore.setState({ tracks: { a: mk("a", 90), z: mk("z", 10) } })); // посторонний трек
+    act(() => useTracksStore.setState({ tracks: { a: { ...mk("a", 90), title: "T" }, z: mk("z", 10) } })); // теги
+    expect(onRender.mock.calls.length).toBe(before);
+    act(() => useTracksStore.setState({ tracks: { a: mk("a", 100) } }));
+    expect(onRender.mock.calls.length).toBe(before + 1);
+    expect(screen.getByText("1:40")).toBeInTheDocument();
     useTracksStore.setState({ tracks: {} });
   });
 });

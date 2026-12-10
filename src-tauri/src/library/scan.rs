@@ -99,6 +99,9 @@ pub fn make_track(id: TrackId, size: u64, modified: io::Result<SystemTime>) -> T
 pub struct ScanResult {
     pub tree: FolderNode,
     pub tracks: Vec<Track>,
+    /// Папки, содержимое которых не удалось прочитать (ошибка доступа, ввода-вывода). Исчезнувшие
+    /// во время обхода (`NotFound`) сюда не входят. Если путь ошибки неизвестен, здесь корень.
+    pub unreadable: Vec<std::path::PathBuf>,
 }
 
 pub fn io_error(err: &io::Error, root: &Path) -> AppError {
@@ -154,8 +157,7 @@ impl Builder {
         if self.folders.is_empty() && self.files.is_empty() {
             return None;
         }
-        self.folders
-            .sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.path.cmp(&b.path)));
+        sort_folders(&mut self.folders);
         self.files
             .sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
         Some(FolderNode {
@@ -165,6 +167,11 @@ impl Builder {
             files: self.files.into_iter().map(|(_, id)| id).collect(),
         })
     }
+}
+
+/// Порядок подпапок: натурально по имени, затем по пути.
+pub fn sort_folders(folders: &mut [FolderNode]) {
+    folders.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.path.cmp(&b.path)));
 }
 
 fn folder_name(path: &Path) -> String {
@@ -191,6 +198,7 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
     let mut tracks: Vec<Track> = Vec::new();
     let mut skipped_non_utf8 = 0usize;
     let mut skipped_errors = 0usize;
+    let mut unreadable: Vec<std::path::PathBuf> = Vec::new();
 
     let root_id = path_to_id(root).ok_or_else(|| {
         AppError::new(
@@ -212,6 +220,16 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
             Err(err) => {
                 skipped_errors += 1;
                 eprintln!("[library] пропуск при обходе: {err}");
+                let gone = err
+                    .io_error()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound);
+                if !gone {
+                    unreadable.push(
+                        err.path()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| root.to_path_buf()),
+                    );
+                }
                 continue;
             }
         };
@@ -247,6 +265,15 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
                 Err(err) => {
                     skipped_errors += 1;
                     eprintln!("[library] нет метаданных {id}: {err}");
+                    if err
+                        .io_error()
+                        .is_none_or(|e| e.kind() != io::ErrorKind::NotFound)
+                    {
+                        // Файл не прочитан: считаем нечитаемой его папку.
+                        if let Some(dir) = entry.path().parent() {
+                            unreadable.push(dir.to_path_buf());
+                        }
+                    }
                     continue;
                 }
             };
@@ -289,7 +316,11 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
         );
     }
 
-    Ok(ScanResult { tree, tracks })
+    Ok(ScanResult {
+        tree,
+        tracks,
+        unreadable,
+    })
 }
 
 #[cfg(test)]

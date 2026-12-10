@@ -3,7 +3,7 @@ import type { FolderNode, LibraryChangedEvent, LibraryScan } from "@/ipc";
 import { commands } from "@/ipc";
 import { makeTrack } from "@/test/factories";
 import { events } from "@/ipc";
-import { SUBSCRIBE_ERROR, useLibraryStore } from "./library";
+import { SCAN_START_ERROR, SUBSCRIBE_ERROR, useLibraryStore } from "./library";
 import { useTracksStore } from "./tracks";
 
 vi.mock("@/ipc", () => ({
@@ -42,8 +42,17 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 
+const defaultListen = () => {
+  listenMeta.mockResolvedValue(vi.fn());
+  listenChanged.mockResolvedValue(vi.fn());
+};
+
 beforeEach(() => {
+  // Снимаем подписку, оставшуюся от прошлого теста (activeInit — модульное состояние).
+  defaultListen();
+  useLibraryStore.getState().init().dispose();
   vi.clearAllMocks();
+  defaultListen();
   useLibraryStore.setState({
     root: null,
     scanId: null,
@@ -54,7 +63,7 @@ beforeEach(() => {
     picking: false,
     lastScanId: 0,
     pendingScanId: null,
-    pendingChanged: null,
+    pendingChanged: [],
     listState: null,
     expandedFolders: [],
   });
@@ -214,10 +223,40 @@ describe("library store", () => {
     const p1 = useLibraryStore.getState().chooseRoot();
     expect(useLibraryStore.getState().picking).toBe(true);
     await useLibraryStore.getState().chooseRoot();
-    expect(pick).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(pick).toHaveBeenCalledTimes(1));
     dlg.resolve(null);
     await p1;
     expect(useLibraryStore.getState().picking).toBe(false);
+  });
+});
+
+describe("ошибки и раскрытие", () => {
+  it("автовосстановление корня очищает ошибку, но не SUBSCRIBE_ERROR", () => {
+    useLibraryStore.getState().applyScan(scan("/m", 1));
+    useLibraryStore.setState({ error: "Диалог упал", rootAvailable: false });
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", ["/m/sub/a.mp3"])));
+    expect(useLibraryStore.getState()).toMatchObject({ error: null, rootAvailable: true });
+    useLibraryStore.setState({ error: SUBSCRIBE_ERROR });
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", ["/m/sub/a.mp3"])));
+    expect(useLibraryStore.getState().error).toBe(SUBSCRIBE_ERROR);
+  });
+
+  it("applyScan и changed обрезают раскрытие по дереву; при root === null заданное раскрытие живёт до скана", () => {
+    useLibraryStore.setState({ expandedFolders: ["/m/sub", "/m/gone"] });
+    expect(useLibraryStore.getState().expandedFolders).toEqual(["/m/sub", "/m/gone"]);
+    useLibraryStore.getState().applyScan(scan("/m", 1));
+    expect(useLibraryStore.getState().expandedFolders).toEqual(["/m/sub"]);
+    useLibraryStore.getState().applyChanged(changed(1, { ...tree("/m"), folders: [] }));
+    expect(useLibraryStore.getState().expandedFolders).toEqual([]);
+  });
+
+  it("смена корня сбрасывает listState", () => {
+    useLibraryStore.getState().applyScan(scan("/m", 1));
+    useLibraryStore.setState({ listState: { snapshot: {} as never, tree: null, expandedFolders: [] } });
+    useLibraryStore.getState().applyScan(scan("/m", 2));
+    expect(useLibraryStore.getState().listState).not.toBeNull();
+    useLibraryStore.getState().applyScan(scan("/n", 3));
+    expect(useLibraryStore.getState().listState).toBeNull();
   });
 });
 
@@ -243,7 +282,7 @@ describe("D-18: scanId и ранние события", () => {
     await p;
     const s = useLibraryStore.getState();
     expect(s.tree?.folders[0]?.files).toEqual([b]); // changed новее дерева из ответа
-    expect(s).toMatchObject({ scanId: 1, pendingScanId: null, pendingChanged: null });
+    expect(s).toMatchObject({ scanId: 1, pendingScanId: null, pendingChanged: [] });
     expect(useTracksStore.getState().tracks[id]).toBeUndefined(); // удалён: его нет в новом дереве
     expect(useTracksStore.getState().tracks[b]).toBeDefined();
   });
@@ -276,11 +315,88 @@ describe("D-18: scanId и ранние события", () => {
     first.reject({ code: "io", message: "boom" });
     await p1;
     expect(useLibraryStore.getState()).toMatchObject({ status: "ready", error: null });
+  });
 
+  it("superseded для последнего scanId — сбой: плашка, без зависшего «Сканирование…»", async () => {
+    useLibraryStore.getState().applyScan(scan("/m", 1));
     scanFn.mockRejectedValueOnce({ code: "superseded", message: "Запрос устарел" });
-    useLibraryStore.setState({ picking: false });
     await useLibraryStore.getState().rescan();
-    expect(useLibraryStore.getState().error).toBeNull();
+    expect(useLibraryStore.getState()).toMatchObject({
+      status: "ready",
+      error: SCAN_START_ERROR,
+      picking: false,
+      pendingScanId: null,
+      pendingChanged: [],
+    });
+  });
+
+  it("superseded без библиотеки: status idle, без ошибки", async () => {
+    useLibraryStore.setState({ root: "/m" });
+    scanFn.mockRejectedValueOnce({ code: "superseded", message: "Запрос устарел" });
+    await useLibraryStore.getState().rescan();
+    expect(useLibraryStore.getState()).toMatchObject({ status: "idle", error: null, picking: false, pendingScanId: null });
+  });
+
+  it("несколько отложенных changed применяются по порядку", async () => {
+    const [a, b, c] = ["/m/sub/a.mp3", "/m/sub/b.mp3", "/m/sub/c.mp3"] as const;
+    const resp = deferred<LibraryScan>();
+    scanFn.mockReturnValue(resp.promise);
+    useLibraryStore.setState({ root: "/m" });
+    const p = useLibraryStore.getState().rescan();
+    await vi.waitFor(() => expect(scanFn).toHaveBeenCalled());
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", [a, b]), { added: [makeTrack(b)] }));
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", [b, c]), { added: [makeTrack(c)], removed: [a] }));
+    expect(useLibraryStore.getState().pendingChanged).toHaveLength(2);
+    resp.resolve(scan("/m", 1, [a]));
+    await p;
+    flush();
+    expect(useLibraryStore.getState().tree?.folders[0]?.files).toEqual([b, c]);
+    const reg = useTracksStore.getState().tracks;
+    expect(reg[a]).toBeUndefined();
+    expect(reg[b]).toBeDefined();
+    expect(reg[c]).toBeDefined();
+  });
+
+  it("отложенный changed с rootAvailable: false: дерево и реестр остаются", async () => {
+    const a = "/m/sub/a.mp3";
+    const resp = deferred<LibraryScan>();
+    scanFn.mockReturnValue(resp.promise);
+    useLibraryStore.setState({ root: "/m" });
+    const p = useLibraryStore.getState().rescan();
+    await vi.waitFor(() => expect(scanFn).toHaveBeenCalled());
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", []), { rootAvailable: false }));
+    resp.resolve(scan("/m", 1, [a]));
+    await p;
+    flush();
+    expect(useLibraryStore.getState().rootAvailable).toBe(false);
+    expect(useTracksStore.getState().tracks[a]).toBeDefined();
+  });
+
+  it("ошибка ответа очищает отложенные changed", async () => {
+    const resp = deferred<LibraryScan>();
+    scanFn.mockReturnValue(resp.promise);
+    useLibraryStore.setState({ root: "/m" });
+    const p = useLibraryStore.getState().rescan();
+    await vi.waitFor(() => expect(scanFn).toHaveBeenCalled());
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", []), {}));
+    resp.reject({ code: "io", message: "boom" });
+    await p;
+    expect(useLibraryStore.getState()).toMatchObject({ pendingChanged: [], pendingScanId: null, tree: null });
+  });
+
+  it("meta до ответа + отложенный changed: теги сохраняются", async () => {
+    const b = "/m/sub/b.mp3";
+    const resp = deferred<LibraryScan>();
+    scanFn.mockReturnValue(resp.promise);
+    useLibraryStore.setState({ root: "/m" });
+    const p = useLibraryStore.getState().rescan();
+    await vi.waitFor(() => expect(scanFn).toHaveBeenCalled());
+    useLibraryStore.getState().applyMeta({ scanId: 1, tracks: [makeTrack(b, { title: "tagged" })] });
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", [b]), { added: [makeTrack(b)] }));
+    resp.resolve(scan("/m", 1, []));
+    await p;
+    flush();
+    expect(useTracksStore.getState().tracks[b]?.title).toBe("tagged");
   });
 });
 
@@ -357,5 +473,31 @@ describe("init", () => {
     await p;
     expect(pick).toHaveBeenCalled();
     h.dispose();
+  });
+
+  it("повтор подписки по действию пользователя: после отказа следующее действие подписывается заново", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    listenMeta.mockResolvedValue(unMeta);
+    listenChanged.mockRejectedValueOnce(new Error("no"));
+    pick.mockResolvedValue(null);
+    await useLibraryStore.getState().chooseRoot();
+    expect(pick).not.toHaveBeenCalled();
+    expect(useLibraryStore.getState()).toMatchObject({ status: "error", error: SUBSCRIBE_ERROR, picking: false });
+
+    listenChanged.mockResolvedValue(unChanged);
+    await useLibraryStore.getState().chooseRoot();
+    expect(listenMeta).toHaveBeenCalledTimes(2);
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(useLibraryStore.getState()).toMatchObject({ status: "idle", error: null });
+  });
+
+  it("повторный отказ подписки: действие прервано, ошибка остаётся", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    listenChanged.mockRejectedValue(new Error("no"));
+    await useLibraryStore.getState().chooseRoot();
+    await useLibraryStore.getState().chooseRoot();
+    expect(pick).not.toHaveBeenCalled();
+    expect(scanFn).not.toHaveBeenCalled();
+    expect(useLibraryStore.getState()).toMatchObject({ status: "error", error: SUBSCRIBE_ERROR });
   });
 });

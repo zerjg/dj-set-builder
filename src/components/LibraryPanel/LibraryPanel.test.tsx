@@ -2,9 +2,9 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { commands } from "@/ipc";
+import { commands, events } from "@/ipc";
 import type { FolderNode, LibraryScan } from "@/ipc";
-import { useLibraryStore } from "@/store/library";
+import { SUBSCRIBE_ERROR, useLibraryStore } from "@/store/library";
 import { makeTrack } from "@/test/factories";
 import { useTracksStore } from "@/store/tracks";
 import { useUiStore } from "@/store/ui";
@@ -14,6 +14,8 @@ vi.mock("@/ipc", () => ({
   commands: { pickLibraryRoot: vi.fn(), scanLibrary: vi.fn() },
   events: { libraryMeta: { listen: vi.fn() }, libraryChanged: { listen: vi.fn() } },
 }));
+const listenMeta = vi.mocked(events.libraryMeta.listen);
+const listenChanged = vi.mocked(events.libraryChanged.listen);
 
 const pick = vi.mocked(commands.pickLibraryRoot);
 const scanFn = vi.mocked(commands.scanLibrary);
@@ -40,7 +42,12 @@ const renderPanel = () =>
   );
 
 beforeEach(() => {
+  listenMeta.mockResolvedValue(vi.fn());
+  listenChanged.mockResolvedValue(vi.fn());
+  useLibraryStore.getState().init().dispose(); // снять подписку прошлого теста
   vi.clearAllMocks();
+  listenMeta.mockResolvedValue(vi.fn());
+  listenChanged.mockResolvedValue(vi.fn());
   useLibraryStore.setState({
     root: null,
     scanId: null,
@@ -51,10 +58,11 @@ beforeEach(() => {
     picking: false,
     lastScanId: 0,
     pendingScanId: null,
-    pendingChanged: null,
+    pendingChanged: [],
     listState: null,
     expandedFolders: [],
   });
+  useTracksStore.getState().flushTracks();
   useTracksStore.setState({ tracks: {} });
   useUiStore.setState({ libraryPanelCollapsed: false });
 });
@@ -116,7 +124,7 @@ describe("LibraryPanel", () => {
     expect(screen.getByRole("button", { name: "Сменить папку" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Пересканировать" })).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent("Сканирование…"); // плашка поверх дерева
-    expect(screen.getByRole("button", { name: /Альбом/ })).toHaveAttribute("aria-level", "1");
+    expect(screen.getByRole("button", { name: /Альбом/ })).toBeInTheDocument();
   });
 
   it("корень недоступен: плашка, приглушённое дерево; событие true снимает", async () => {
@@ -164,6 +172,26 @@ describe("LibraryPanel", () => {
     act(() => useUiStore.getState().setLibraryPanelCollapsed(false));
     expect(screen.getByRole("button", { name: /Альбом/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Трек — Артист")).toBeInTheDocument();
+  });
+
+  it("снимок списка не применяется, если раскрытие изменилось, пока панель была свёрнута", () => {
+    useLibraryStore.getState().applyScan(okScan);
+    useLibraryStore.getState().toggleFolder("/Музыка/Альбом");
+    renderPanel();
+    act(() => useUiStore.getState().setLibraryPanelCollapsed(true));
+    const saved = useLibraryStore.getState().listState;
+    expect(saved?.tree).toBe(useLibraryStore.getState().tree);
+    expect(saved?.expandedFolders).toBe(useLibraryStore.getState().expandedFolders);
+    useLibraryStore.getState().toggleFolder("/Музыка/Альбом");
+    act(() => useUiStore.getState().setLibraryPanelCollapsed(false));
+    expect(screen.getByRole("button", { name: /Альбом/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("ошибка подписки без библиотеки: кнопка «Повторить»", () => {
+    useLibraryStore.setState({ status: "error", error: SUBSCRIBE_ERROR });
+    renderPanel();
+    expect(screen.getByRole("button", { name: "Повторить" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Выбрать другую папку" })).toBeNull();
   });
 
   it("пустая библиотека", () => {

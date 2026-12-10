@@ -25,17 +25,36 @@ fn lower_chars(s: &str) -> Peekable<impl Iterator<Item = char> + '_> {
     s.nfc().flat_map(char::to_lowercase).peekable()
 }
 
-fn take_digits<I: Iterator<Item = char>>(it: &mut Peekable<I>) -> String {
-    let mut s = String::new();
-    while let Some(&c) = it.peek() {
-        if c.is_ascii_digit() {
-            s.push(c);
+/// Сравнивает числовые группы без аллокаций: ведущие нули пропускаются, больше значащих цифр —
+/// больше число, при равной длине решает первая различающаяся цифра.
+fn cmp_digit_runs<I: Iterator<Item = char>>(
+    ia: &mut Peekable<I>,
+    ib: &mut Peekable<I>,
+) -> Ordering {
+    fn skip_zeros<I: Iterator<Item = char>>(it: &mut Peekable<I>) {
+        while it.peek() == Some(&'0') {
             it.next();
-        } else {
-            break;
         }
     }
-    s
+    skip_zeros(ia);
+    skip_zeros(ib);
+    let mut first_diff = Ordering::Equal;
+    loop {
+        let da = ia.peek().copied().filter(char::is_ascii_digit);
+        let db = ib.peek().copied().filter(char::is_ascii_digit);
+        match (da, db) {
+            (Some(x), Some(y)) => {
+                if first_diff == Ordering::Equal {
+                    first_diff = x.cmp(&y);
+                }
+                ia.next();
+                ib.next();
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return first_diff,
+        }
+    }
 }
 
 /// Сравнивает две строки «по-человечески». При полном равенстве (с точностью до регистра и
@@ -49,11 +68,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
-                let da = take_digits(&mut ia);
-                let db = take_digits(&mut ib);
-                let ta = da.trim_start_matches('0');
-                let tb = db.trim_start_matches('0');
-                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                let ord = cmp_digit_runs(&mut ia, &mut ib);
                 if ord != Ordering::Equal {
                     return ord;
                 }
@@ -144,6 +159,25 @@ mod tests {
         let mut w = vec![nfd, "й", nfd, "й"];
         w.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, w);
+    }
+
+    #[test]
+    fn huge_numbers_and_leading_zeros() {
+        let big = "9".repeat(200);
+        let bigger = format!("1{}", "0".repeat(200));
+        let a = format!("x{big}y");
+        let b = format!("x{bigger}y");
+        assert_eq!(natural_cmp(&a, &b), Ordering::Less);
+        assert_eq!(natural_cmp(&b, &a), Ordering::Greater);
+        let padded = format!("x{}{}y", "0".repeat(300), big);
+        // Равны численно: решает исходная строка, порядок полный и антисимметричный.
+        assert_eq!(natural_cmp(&padded, &a), padded.cmp(&a));
+        assert_eq!(natural_cmp(&a, &padded), a.cmp(&padded));
+        assert_eq!(natural_cmp(&padded, &b), Ordering::Less);
+        assert_eq!(natural_cmp("a000", "a0"), "a000".cmp("a0"));
+        assert_eq!(natural_cmp("a0001b", "a2b"), Ordering::Less);
+        assert_eq!(natural_cmp("a10", "a09"), Ordering::Greater);
+        assert_eq!(natural_cmp("a1a", "a1b"), Ordering::Less);
     }
 
     #[test]

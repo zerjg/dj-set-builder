@@ -16,9 +16,11 @@
 //!
 //! События (каждое несёт `scanId` того сканирования, к которому относится; UI игнорирует чужие):
 //! - `library:meta` — `LibraryMetaEvent { scanId, tracks }` — пачки треков с тегами.
-//! - `library:changed` — `LibraryChangedEvent { scanId, tree, added, removed }` — новое дерево после
-//!   изменений на диске (LIB-05). `added` — новые треки без тегов (теги придут через `library:meta`),
-//!   `removed` — id исчезнувших треков.
+//! - `library:changed` — `LibraryChangedEvent { scanId, rootAvailable, tree, added, removed }` — новое
+//!   дерево после изменений на диске (LIB-05). `added` — новые треки без тегов (теги придут через
+//!   `library:meta`), `removed` — id исчезнувших треков. `rootAvailable: false` — корень недоступен
+//!   (`tree` — последнее известное дерево, `added`/`removed` пусты); когда корень вернётся, придёт
+//!   событие с `true`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -230,7 +232,11 @@ pub async fn scan_library(
         ));
     }
 
-    let scan::ScanResult { tree, tracks } = result;
+    // Окно между `accept` и обходом узкое: если корень исчез именно в нём, обход вернул ошибку
+    // выше, а прежнее слежение уже остановлено `accept`-ом. Перезапустить слежение прежнего
+    // корня здесь нельзя (UI получает ошибку и сам решает, что делать), поэтому поведение
+    // оставлено как есть.
+    let scan::ScanResult { tree, tracks, .. } = result;
     spawn_meta(&app, scan_id, &cancel, tracks.clone());
     watch::spawn(
         norm.clone(),

@@ -87,6 +87,15 @@ impl LibraryState {
         Ok(Arc::clone(&g.cancel))
     }
 
+    /// D-18: новая загрузка страницы — новая сессия UI. Отменяет загрузку тегов, слежение и
+    /// опрос недоступного корня, счётчик принятых `scan_id` обнуляется.
+    pub fn reset(&self) {
+        let mut g = self.lock();
+        g.cancel.store(true, Ordering::Relaxed);
+        g.accepted = 0;
+        g.cancel = Arc::new(AtomicBool::new(false));
+    }
+
     /// `scan_id` всё ещё последний принятый (во время обхода мог прийти более новый).
     pub fn is_current(&self, scan_id: u32) -> bool {
         self.lock().accepted == scan_id
@@ -138,6 +147,25 @@ mod tests {
         s.accept(4).unwrap();
         assert_eq!(s.accept(3).unwrap_err().code, AppErrorCode::Superseded);
         assert!(s.is_current(4));
+    }
+
+    #[test]
+    fn reset_cancels_and_restarts_counter() {
+        let s = LibraryState::new();
+        let c = s.accept(7).unwrap();
+        s.reset();
+        assert!(c.load(Ordering::Relaxed), "фоновые задачи отменены");
+        assert!(!s.is_current(7));
+        // Новая страница начинает с 1; старые запросы в полёте не проходят is_current.
+        assert!(s.check_fresh(1).is_ok());
+        let c1 = s.accept(1).unwrap();
+        assert!(!c1.load(Ordering::Relaxed));
+        assert!(s.is_current(1));
+        // Повторный сброс без принятых запросов безопасен.
+        s.reset();
+        s.reset();
+        assert!(c1.load(Ordering::Relaxed));
+        assert!(s.accept(1).is_ok());
     }
 
     #[test]
