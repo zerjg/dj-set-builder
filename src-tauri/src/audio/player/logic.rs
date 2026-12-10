@@ -129,12 +129,14 @@ impl<B: Backend> PlayerCore<B> {
     pub fn state(&self) -> PlayerStateEvent {
         match &self.track {
             None => PlayerStateEvent {
+                loading: false,
                 track_id: None,
                 playing: false,
                 position: 0.0,
                 duration: None,
             },
             Some(t) => PlayerStateEvent {
+                loading: false,
                 track_id: Some(t.id.clone()),
                 playing: !t.paused && !t.ended,
                 position: Self::position_of(t),

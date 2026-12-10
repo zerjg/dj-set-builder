@@ -213,6 +213,8 @@ export type PlayerStateEvent_Deserialize = {
 	/**  Текущий трек; `None` — плеер пуст (после `player_stop` или при запуске, PLY-09). */
 	trackId?: string | null,
 	playing: boolean,
+	/**  Файл `track_id` открывается (облако, медленный носитель — PLY-10, D-22); звука ещё нет. */
+	loading: boolean,
 	/**  Позиция, секунды. */
 	position: number | null,
 	/**  Длительность текущего трека из декодера, если известна. */
@@ -223,6 +225,8 @@ export type PlayerStateEvent_Serialize = {
 	/**  Текущий трек; `None` — плеер пуст (после `player_stop` или при запуске, PLY-09). */
 	trackId: string | null,
 	playing: boolean,
+	/**  Файл `track_id` открывается (облако, медленный носитель — PLY-10, D-22); звука ещё нет. */
+	loading: boolean,
 	/**  Позиция, секунды. */
 	position: number | null,
 	/**  Длительность текущего трека из декодера, если известна. */

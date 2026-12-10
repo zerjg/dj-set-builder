@@ -82,6 +82,8 @@ pub struct PlayerStateEvent {
     /// Текущий трек; `None` — плеер пуст (после `player_stop` или при запуске, PLY-09).
     pub track_id: Option<TrackId>,
     pub playing: bool,
+    /// Файл `track_id` открывается (облако, медленный носитель — PLY-10, D-22); звука ещё нет.
+    pub loading: bool,
     /// Позиция, секунды.
     pub position: f64,
     /// Длительность текущего трека из декодера, если известна.
