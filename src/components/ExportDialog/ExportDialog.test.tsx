@@ -9,8 +9,8 @@ afterEach(() => vi.restoreAllMocks());
 it("запрашивает подтверждение перед перезаписью и показывает отчёт", async () => {
   vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
   const exportSet = vi.spyOn(commands, "exportSet")
-    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u8"], skipped: 1 })
-    .mockResolvedValueOnce({ written: ["/export/Сет.m3u8"], conflicts: [], skipped: 1 });
+    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u8"], skipped: 1, copiedTracks: 0 })
+    .mockResolvedValueOnce({ written: ["/export/Сет.m3u8"], conflicts: [], skipped: 1, copiedTracks: 0 });
   render(<ExportDialog onClose={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
   await userEvent.click(screen.getByRole("button", { name: "Экспортировать" }));
@@ -24,7 +24,7 @@ it("запрашивает подтверждение перед перезап�
 it("показывает ошибку перезаписи вместо старого отчёта", async () => {
   vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
   vi.spyOn(commands, "exportSet")
-    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u8"], skipped: 0 })
+    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u8"], skipped: 0, copiedTracks: 0 })
     .mockRejectedValueOnce(new Error("Ошибка записи"));
   render(<ExportDialog onClose={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
@@ -32,4 +32,20 @@ it("показывает ошибку перезаписи вместо стар
   await userEvent.click(await screen.findByRole("button", { name: "Перезаписать" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Ошибка записи");
   expect(screen.queryByText(/Экспорт завершён/)).not.toBeInTheDocument();
+});
+
+it("передаёт флаг копирования и показывает количество копий", async () => {
+  vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
+  const exportSet = vi.spyOn(commands, "exportSet").mockResolvedValue({
+    written: ["/export/Сет - test/Весь сет.m3u8"],
+    conflicts: [],
+    skipped: 0,
+    copiedTracks: 3,
+  });
+  render(<ExportDialog onClose={vi.fn()} />);
+  await userEvent.click(screen.getByRole("checkbox", { name: /Копировать треки/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Экспортировать" }));
+  expect(exportSet.mock.calls[0]?.[0].withTracks).toBe(true);
+  expect(await screen.findByText("Скопировано треков: 3.")).toBeInTheDocument();
 });

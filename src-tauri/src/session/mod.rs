@@ -26,6 +26,8 @@ pub struct Session {
 pub struct SessionUi {
     pub library_panel_collapsed: bool,
     pub playlist_panel_collapsed: bool,
+    pub library_panel_width: Option<u32>,
+    pub playlist_panel_width: Option<u32>,
     pub expanded_folders: Vec<String>,
 }
 
@@ -541,6 +543,8 @@ mod tests {
             ui: SessionUi {
                 library_panel_collapsed: false,
                 playlist_panel_collapsed: false,
+                library_panel_width: None,
+                playlist_panel_width: None,
                 expanded_folders: vec![],
             },
             settings: SessionSettings {

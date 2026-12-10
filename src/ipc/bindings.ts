@@ -135,6 +135,7 @@ export type ExportReport = {
 	written: string[],
 	conflicts: string[],
 	skipped: number,
+	copiedTracks: number,
 };
 
 export type ExportRequest = ExportRequest_Serialize | ExportRequest_Deserialize;
@@ -147,6 +148,7 @@ export type ExportRequest_Deserialize = {
 	sections: Section[],
 	tracks: { [key in string]: Track_Deserialize },
 	overwrite: boolean,
+	withTracks?: boolean,
 };
 
 export type ExportRequest_Serialize = {
@@ -157,6 +159,7 @@ export type ExportRequest_Serialize = {
 	sections: Section[],
 	tracks: { [key in string]: Track_Serialize },
 	overwrite: boolean,
+	withTracks: boolean,
 };
 
 export type ExportStructure = "full" | "sections" | "both";
@@ -329,9 +332,21 @@ export type SessionSettings_Serialize = {
 	exportStructure: ExportStructure,
 };
 
-export type SessionUi = {
+export type SessionUi = SessionUi_Serialize | SessionUi_Deserialize;
+
+export type SessionUi_Deserialize = {
 	libraryPanelCollapsed: boolean,
 	playlistPanelCollapsed: boolean,
+	libraryPanelWidth?: number | null,
+	playlistPanelWidth?: number | null,
+	expandedFolders: string[],
+};
+
+export type SessionUi_Serialize = {
+	libraryPanelCollapsed: boolean,
+	playlistPanelCollapsed: boolean,
+	libraryPanelWidth: number | null,
+	playlistPanelWidth: number | null,
 	expandedFolders: string[],
 };
 
@@ -343,7 +358,7 @@ export type Session_Deserialize = {
 	tracks: { [key in string]: Track_Deserialize },
 	customPlaylist: Entry[],
 	sections: Section[],
-	ui: SessionUi,
+	ui: SessionUi_Deserialize,
 	settings: SessionSettings_Deserialize,
 };
 
@@ -355,7 +370,7 @@ export type Session_Serialize = {
 	tracks: { [key in string]: Track_Serialize },
 	customPlaylist: Entry[],
 	sections: Section[],
-	ui: SessionUi,
+	ui: SessionUi_Serialize,
 	settings: SessionSettings_Serialize,
 };
 

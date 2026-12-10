@@ -12,6 +12,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const structure = useSettingsStore((s) => s.exportStructure);
   const setStructure = useSettingsStore((s) => s.setExportStructure);
   const [directory, setDirectory] = useState<string | null>(null);
+  const [withTracks, setWithTracks] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ExportReport | null>(null);
@@ -41,7 +42,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       const track = registry[trackId];
       return track ? [[trackId, track] as const] : [];
     })));
-    void run({ directory, libraryRoot: useLibraryStore.getState().root, setName, structure, sections, tracks, overwrite: false });
+    void run({ directory, libraryRoot: useLibraryStore.getState().root, setName, structure, sections, tracks, overwrite: false, withTracks });
   };
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50">
@@ -61,7 +62,8 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           <ul className="my-3 max-h-40 overflow-auto text-sm">{report.conflicts.map((p) => <li key={p} className="break-all">{p}</li>)}</ul>
           <div className="flex gap-2"><button type="button" disabled={busy} onClick={() => { setPending(null); setReport(null); }} className="rounded border border-border px-3 py-1">Отмена</button><button type="button" disabled={busy} onClick={() => { void run({ ...pending, overwrite: true }); }} className="rounded bg-accent px-3 py-1 text-black">Перезаписать</button></div>
         </div> : report ? <div>
-          <p>Экспорт завершён. Записано файлов: {report.written.length}.</p>
+          <p>Экспорт завершён. Плейлистов: {report.written.length}.</p>
+          {withTracks && <p>Скопировано треков: {report.copiedTracks}.</p>}
           <ul className="my-3 max-h-40 overflow-auto text-sm">{report.written.map((p) => <li key={p} className="break-all">{p}</li>)}</ul>
           <p>Пропущено недоступных треков: {report.skipped}.</p>
           <p className="mt-2 text-sm text-muted">Импортируйте файлы M3U8 в вашу DJ-программу.</p>
@@ -69,9 +71,13 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         </div> : <div className="space-y-4">
           <p>Формат: M3U8</p>
           <label className="block">Структура <select aria-label="Структура" value={structure} onChange={(e) => setStructure(e.target.value as ExportStructure)} className="ml-3 rounded border border-border bg-panel-2 p-1"><option value="full">Весь сет</option><option value="sections">По секциям</option><option value="both">Оба варианта</option></select></label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={withTracks} disabled={busy} onChange={(e) => setWithTracks(e.target.checked)} />
+            Копировать треки вместе с плейлистом
+          </label>
           <div><button type="button" disabled={busy} onClick={() => { void pick(); }} className="rounded border border-border px-3 py-1">Выбрать папку…</button><p className="mt-2 break-all text-sm">{directory ?? "Папка не выбрана"}</p></div>
           {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-          <button type="button" disabled={!directory || busy} onClick={start} className="rounded bg-accent px-3 py-1 text-black disabled:opacity-50">Экспортировать</button>
+          <button type="button" disabled={!directory || busy} onClick={start} className="rounded bg-accent px-3 py-1 text-black disabled:opacity-50">{busy ? "Подождите…" : "Экспортировать"}</button>
         </div>}
       </div>
     </div>, document.body,
