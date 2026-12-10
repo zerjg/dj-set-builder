@@ -24,6 +24,21 @@ export function mergeTracks(current: Record<TrackId, Track>, incoming: readonly 
   return next ?? current;
 }
 
+/** Подставляет длительности в существующие записи; без изменений возвращает тот же объект. */
+export function applyDurations(
+  current: Record<TrackId, Track>,
+  durations: Readonly<Record<TrackId, number>>,
+): Record<TrackId, Track> {
+  let next: Record<TrackId, Track> | null = null;
+  for (const [id, duration] of Object.entries(durations)) {
+    const old = (next ?? current)[id];
+    if (!old || old.duration === duration) continue;
+    next ??= { ...current };
+    next[id] = { ...old, duration };
+  }
+  return next ?? current;
+}
+
 /**
  * Удаляет из реестра треки библиотеки, которых нет в `keepIds` и на которые никто не ссылается.
  * Если удалять нечего, возвращает тот же объект.
@@ -47,6 +62,11 @@ export interface TracksState {
   tracks: Record<TrackId, Track>;
   /** Ставит треки в очередь; в реестр они попадают одним `set` не чаще раза за `FLUSH_INTERVAL_MS`. */
   upsertTracks: (tracks: readonly Track[]) => void;
+  /**
+   * Точные длительности из декодера (`peaks:ready`, §8.3): заменяют теговые. Применяются в той же
+   * очереди, что и `upsertTracks`; запоминаются, поэтому позднее пришедшие теги их не затрут.
+   */
+  setDurations: (durations: Readonly<Record<TrackId, number>>) => void;
   /** Немедленно применяет очередь (тесты, `applyScan`). */
   flushTracks: () => void;
   /** Чистка реестра от треков библиотеки без ссылок (применяет очередь перед чисткой). */
@@ -56,6 +76,9 @@ export interface TracksState {
 
 export const useTracksStore = create<TracksState>()((set, get) => {
   let queue: Track[] = [];
+  let durationQueue: Record<TrackId, number> = {};
+  /** Точные длительности, которые должны пережить обновление тегов. */
+  const exact: Record<TrackId, number> = {};
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
@@ -63,11 +86,13 @@ export const useTracksStore = create<TracksState>()((set, get) => {
       clearTimeout(timer);
       timer = null;
     }
-    if (queue.length === 0) return;
-    const batch = queue;
+    const durations = durationQueue;
+    if (queue.length === 0 && Object.keys(durations).length === 0) return;
+    const batch = queue.map((t) => (t.id in exact ? { ...t, duration: exact[t.id] ?? null } : t));
     queue = [];
+    durationQueue = {};
     set((s) => {
-      const tracks = mergeTracks(s.tracks, batch);
+      const tracks = applyDurations(mergeTracks(s.tracks, batch), durations);
       return tracks === s.tracks ? s : { tracks };
     });
   };
@@ -77,6 +102,15 @@ export const useTracksStore = create<TracksState>()((set, get) => {
     upsertTracks: (tracks) => {
       if (tracks.length === 0) return;
       for (const t of tracks) queue.push(t);
+      timer ??= setTimeout(flush, FLUSH_INTERVAL_MS);
+    },
+    setDurations: (durations) => {
+      const entries = Object.entries(durations);
+      if (entries.length === 0) return;
+      for (const [id, d] of entries) {
+        durationQueue[id] = d;
+        exact[id] = d;
+      }
       timer ??= setTimeout(flush, FLUSH_INTERVAL_MS);
     },
     flushTracks: flush,

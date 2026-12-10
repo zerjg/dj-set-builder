@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::model::{AppError, AppErrorCode, TrackId};
+use crate::model::TrackId;
 
 /// Число столбцов пиков на трек (§9.2).
 pub const PEAK_COLUMNS: usize = 1000;
@@ -117,8 +117,4 @@ pub mod player;
 pub fn init(app: &tauri::AppHandle) {
     peaks::init(app);
     player::init(app);
-}
-
-pub(crate) fn todo_err() -> AppError {
-    AppError::new(AppErrorCode::Internal, "не реализовано")
 }

@@ -59,3 +59,14 @@ export function pruneExpanded(expanded: readonly string[], tree: FolderNode): st
   const kept = expanded.filter((p) => paths.has(p));
   return kept.length === expanded.length ? (expanded as string[]) : kept;
 }
+
+/** `TrackId` файлов в порядке отображения (сначала подпапки, затем файлы): для очереди фоновых пиков. */
+export function collectFileIdsInOrder(tree: FolderNode): TrackId[] {
+  const ids: TrackId[] = [];
+  const walk = (node: FolderNode) => {
+    for (const f of node.folders) walk(f);
+    for (const id of node.files) ids.push(id);
+  };
+  walk(tree);
+  return ids;
+}

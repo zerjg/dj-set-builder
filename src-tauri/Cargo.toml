@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 # Звук (§4, этап 3): декодирование symphonia (все форматы §4, включая AIFF и ALAC),
 # воспроизведение rodio/cpal. Декодер rodio работает на том же symphonia (фичи объединяются).
 symphonia = { version = "0.6", features = ["all"] }
-rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-aiff", "symphonia-alac"] }
 cpal = "0.18"
 tauri = { version = "2.13", features = [] }
 tauri-plugin-window-state = "2"
