@@ -371,11 +371,12 @@ impl<B: Backend> PlayerCore<B> {
                     self.track = None;
                     self.push_state();
                 } else if voice.is_finished() {
-                    // D-20: конец трека — фактически проигранные кадры; длительность подтягивается к ним.
+                    // D-20: длительность — фактически декодированные кадры. При естественном конце
+                    // она равна позиции: оценка контейнера (MP3 без Xing) бывает и завышенной.
                     let pos = voice.position();
                     track.ended = true;
                     track.position = pos;
-                    track.duration = track.duration.map(|d| d.max(pos));
+                    track.duration = Some(pos);
                     track.voice = None;
                     let id = track.id.clone();
                     self.push_state();
@@ -1019,6 +1020,7 @@ mod tests {
     fn seek_after_end_stays_paused_then_toggle_resumes_there() {
         let (mut core, sh) = setup();
         core.play(&id("/a"), 0.0).unwrap();
+        sh.borrow().voices[0].pos.set(100.0);
         sh.borrow().voices[0].finished.set(true);
         core.tick(Instant::now());
         core.take_events();
@@ -1027,6 +1029,20 @@ mod tests {
         assert!(!s.playing);
         assert_eq!(s.position, 30.0);
         assert_eq!(core.toggle(), Some((id("/a"), 30.0)));
+    }
+
+    #[test]
+    fn natural_end_sets_duration_to_decoded_position() {
+        // D-20: контейнер завышает длительность (MP3 без Xing) — после конца она равна позиции.
+        let (mut core, sh) = setup();
+        core.play(&id("/a"), 0.0).unwrap();
+        sh.borrow().voices[0].pos.set(34.2);
+        sh.borrow().voices[0].finished.set(true);
+        core.take_events();
+        core.tick(Instant::now());
+        let s = last_state(&mut core);
+        assert_eq!(s.position, 34.2);
+        assert_eq!(s.duration, Some(34.2));
     }
 
     #[test]

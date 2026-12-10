@@ -90,7 +90,7 @@ describe("player store", () => {
     const st = usePlayerStore.getState();
     st.applyState({ trackId: "a", playing: true, loading: false, position: 1, duration: 5 });
     st.applyState({ trackId: null, playing: false, loading: false, position: null, duration: null });
-    expect(useToastsStore.getState().toasts[0]?.message).toBe("Воспроизведение прервано: ошибка декодирования");
+    expect(useToastsStore.getState().toasts[0]?.message).toBe("Воспроизведение прервано");
   });
 
   it("сброс после паузы или ended — без тоста", () => {

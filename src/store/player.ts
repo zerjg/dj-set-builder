@@ -66,6 +66,8 @@ const now = () => performance.now();
 let activeInit: Subscriptions | null = null;
 
 export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
+  /** Остановка запрошена из UI: следующий `player:state` с пустым треком — не сбой. */
+  let stopRequested = false;
   let volumeTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingVolume: number | null = null;
 
@@ -145,7 +147,10 @@ export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
     togglePlay: async (id) => {
       const s = get();
       // PLY-10: пока трек загружается, ⏸ отменяет загрузку.
-      if (s.trackId === id && s.loading) await run(() => commands.playerStop());
+      if (s.trackId === id && s.loading) {
+        stopRequested = true;
+        await run(() => commands.playerStop());
+      }
       else if (s.trackId === id) await run(() => commands.playerToggle());
       else await run(() => commands.playerPlay(id, 0));
     },
@@ -160,10 +165,13 @@ export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
     applyState: (evt) => {
       syncLoading(evt);
       const prev = get();
-      // Трек сброшен во время игры без `player:ended` и без остановки из UI — сбой декодирования.
-      if (prev.trackId !== null && prev.playing && evt.trackId === null) {
-        pushToast({ kind: "error", message: "Воспроизведение прервано: ошибка декодирования" });
+      // §8.3: трек сброшен во время игры без `player:ended` и без остановки из UI — сбой
+      // (декодер, недоступный файл при смене устройства). Причину Rust не передаёт.
+      // Любой будущий вызов `playerStop` во время игры должен выставлять `stopRequested`.
+      if (prev.trackId !== null && prev.playing && evt.trackId === null && !stopRequested) {
+        pushToast({ kind: "error", message: "Воспроизведение прервано" });
       }
+      stopRequested = false;
       set({
         trackId: evt.trackId,
         playing: evt.playing,

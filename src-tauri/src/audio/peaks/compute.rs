@@ -259,14 +259,14 @@ pub fn compute_with(path: &Path, open: &Opener) -> Result<(Vec<i8>, f64), PeaksE
     if binner.total_frames() == 0 {
         return Err(PeaksErrorReason::Decode);
     }
-    // Недобор больше 1 % от известного числа кадров — результат неполный, в кэш не годится.
-    if let Some(n) = expected_frames.filter(|n| *n > 0) {
-        if (binner.total_frames() as f64) < n as f64 * MIN_COMPLETENESS {
-            return Err(if broke_other {
-                PeaksErrorReason::Decode
-            } else {
-                PeaksErrorReason::Io
-            });
+    // Чтение оборвалось не концом потока (Unsupported, Limit) и прочитано меньше 99 % известного
+    // числа кадров — результат неполный, в кэш не годится. При нормальном конце потока `n_frames`
+    // не сверяем: для MP3 без Xing/VBRI и WAV с неверным заголовком это лишь оценка.
+    if broke_other {
+        if let Some(n) = expected_frames.filter(|n| *n > 0) {
+            if (binner.total_frames() as f64) < n as f64 * MIN_COMPLETENESS {
+                return Err(PeaksErrorReason::Decode);
+            }
         }
     }
     let duration = binner.total_frames() as f64 / rate as f64;

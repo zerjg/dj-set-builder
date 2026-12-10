@@ -657,6 +657,41 @@ mod tests {
     }
 
     #[test]
+    fn vbr_mp3_without_xing_gets_peaks() {
+        // n_frames у MP3 без Xing/VBRI — оценка (здесь сильно завышенная из-за тишины в начале);
+        // пики должны считаться и кэшироваться.
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            println!("ffmpeg не найден, тест пропущен");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mp3 = dir.path().join("noxing.mp3");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=10"])
+            .args(["-f", "lavfi", "-i", "sine=f=440:r=44100:d=5"])
+            .args(["-filter_complex", "[0][1]concat=n=2:v=0:a=1"])
+            .args(["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0"])
+            .arg(&mp3)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            println!("ffmpeg не смог закодировать mp3, тест пропущен");
+            return;
+        }
+        let cache_dir = dir.path().join("peaks");
+        let r = process(mp3.to_str().unwrap(), Some(&cache_dir));
+        let peaks = r.expect("пики для mp3 без Xing").0;
+        assert!((peaks.duration - 15.0).abs() < 0.2, "{}", peaks.duration);
+        assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 1);
+    }
+
+    #[test]
     fn truncated_file_is_not_cached() {
         let dir = tempfile::tempdir().unwrap();
         let src = fixtures().join("Разогрев/02 Медленный.flac");
