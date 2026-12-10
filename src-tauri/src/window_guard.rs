@@ -47,7 +47,9 @@ impl Rect {
 }
 
 /// Полоса заголовка окна `win` достижима хотя бы в одной рабочей области:
-/// полоса целиком по высоте внутри области, а по ширине видно не меньше
+/// по высоте видно не меньше половины полосы (допуск на вылет рамки окна за
+/// монитор: на Windows это ≈8 px при 100 %, а полоса — 40 px, то есть допуск
+/// масштабируется вместе с DPI), а по ширине — не меньше
 /// `min(100 лог. px, ширина окна)`.
 pub fn title_bar_reachable(win: Rect, work_areas: &[Rect], scale: f64) -> bool {
     let bar_h = ((TITLE_BAR_LOGICAL_PX * scale).round() as i64).min(win.h);
@@ -55,10 +57,11 @@ pub fn title_bar_reachable(win: Rect, work_areas: &[Rect], scale: f64) -> bool {
     if win.w <= 0 || bar_h <= 0 {
         return false;
     }
+    let min_h = (bar_h + 1) / 2;
     let bar = Rect::new(win.x, win.y, win.w, bar_h);
     work_areas.iter().any(|area| {
         bar.intersection(area)
-            .is_some_and(|i| i.h >= bar_h && i.w >= need_w)
+            .is_some_and(|i| i.h >= min_h && i.w >= need_w)
     })
 }
 
@@ -111,6 +114,11 @@ fn area_rect(area: &tauri::PhysicalRect<i32, u32>) -> Rect {
 
 /// Проверяет окно после восстановления состояния и показывает его.
 pub fn ensure_visible<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    // Развёрнутое/полноэкранное окно не трогаем: на Windows его рамка выходит
+    // за монитор, а set_size/set_position сняли бы флаг «развёрнуто».
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return Ok(());
+    }
     let monitors = window.available_monitors()?;
     let areas: Vec<Rect> = monitors.iter().map(|m| area_rect(m.work_area())).collect();
     let pos = window.outer_position()?;
@@ -126,7 +134,7 @@ pub fn ensure_visible<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()
 
     let target = window
         .current_monitor()?
-        .or(window.primary_monitor()?)
+        .or_else(|| window.primary_monitor().ok().flatten())
         .or_else(|| monitors.first().cloned())
         .map(|m| area_rect(m.work_area()));
 
@@ -145,7 +153,6 @@ pub fn ensure_visible<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()
             ))?;
         }
     }
-    window.show()?;
     Ok(())
 }
 
@@ -154,6 +161,13 @@ pub fn ensure_main_visible<R: Runtime>(app: &tauri::App<R>) {
     if let Some(window) = app.get_webview_window("main") {
         if let Err(err) = ensure_visible(&window) {
             eprintln!("не удалось проверить положение окна: {err}");
+        }
+        // Показываем всегда, даже при сбое проверки: окно не должно остаться скрытым.
+        if let Err(err) = window.show() {
+            eprintln!("не удалось показать окно: {err}");
+        }
+        if let Err(err) = window.set_focus() {
+            eprintln!("не удалось сфокусировать окно: {err}");
         }
     }
 }
@@ -236,6 +250,42 @@ mod tests {
             win,
             &[Rect::new(0, 0, 3840, 2160)],
             2.0
+        ));
+    }
+
+    #[test]
+    fn frame_overhang_of_maximized_rect_is_reachable() {
+        // Windows: развёрнутое окно выходит за рабочую область на 8 px со всех сторон.
+        let work = Rect::new(0, 0, 1920, 1040);
+        let win = Rect::new(-8, -8, 1936, 1056);
+        assert!(title_bar_reachable(win, &[work], 1.0));
+        assert!(title_bar_reachable(
+            Rect::new(-12, -12, 2904, 1584),
+            &[Rect::new(0, 0, 2880, 1560)],
+            1.5
+        ));
+    }
+
+    #[test]
+    fn negative_coordinate_monitors() {
+        // Второй монитор слева и сверху от основного.
+        let left_top = Rect::new(-1920, -1080, 1920, 1080);
+        let areas = [MON, left_top];
+        assert!(title_bar_reachable(
+            Rect::new(-1800, -900, 1400, 800),
+            &areas,
+            1.0
+        ));
+        // «Дыра» между мониторами: справа от левого верхнего и сверху от основного.
+        assert!(!title_bar_reachable(
+            Rect::new(100, -900, 1400, 800),
+            &areas,
+            1.0
+        ));
+        assert!(!title_bar_reachable(
+            Rect::new(-1500, -1500, 1400, 300),
+            &areas,
+            1.0
         ));
     }
 

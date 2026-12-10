@@ -1,6 +1,7 @@
 mod app_info;
 mod window_guard;
 
+use tauri_plugin_window_state::StateFlags;
 use tauri_specta::{collect_commands, Builder};
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
@@ -34,7 +35,13 @@ pub fn run() {
     }
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            // Без VISIBLE: плагин не показывает окно сам, это делает window_guard (UI-05).
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
+                .build(),
+        )
+        // Понадобится команде `pick_library_root` на этапе 2 (SPEC §8.2).
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {

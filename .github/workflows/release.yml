@@ -129,7 +129,7 @@ jobs:
           mkdir -p "$stage"
           cp "$exe" "$stage/"
           # Маркер portable-режима (SES-03, D-15): без него сессия хранится в %APPDATA%
-          : > "$stage/portable"
+          printf 'DJ Set Builder portable marker - do not delete\r\n' > "$stage/portable"
           printf '%s\r\n' \
             'DJ Set Builder (portable)' \
             '' \
