@@ -3,6 +3,7 @@ import type { FolderNode, LibraryChangedEvent, LibraryScan } from "@/ipc";
 import { commands } from "@/ipc";
 import { makeTrack } from "@/test/factories";
 import { events } from "@/ipc";
+import * as peaksService from "@/lib/peaksService";
 import { SCAN_START_ERROR, SUBSCRIBE_ERROR, useLibraryStore } from "./library";
 import { useTracksStore } from "./tracks";
 
@@ -109,6 +110,18 @@ describe("library store", () => {
     useLibraryStore.getState().applyMeta({ scanId: 5, tracks: [makeTrack(id, { title: "new", duration: 9 })] });
     flush();
     expect(useTracksStore.getState().tracks[id]).toMatchObject({ title: "new", duration: 9 });
+  });
+
+  it("applyMeta: invalidate только для треков с другим size/mtime", () => {
+    const id = "/m/sub/a.mp3";
+    useLibraryStore.getState().applyScan(scan("/m", 5));
+    flush();
+    const spy = vi.spyOn(peaksService, "invalidate");
+    useLibraryStore.getState().applyMeta({ scanId: 5, tracks: [makeTrack(id, { title: "первичные теги" })] });
+    expect(spy).toHaveBeenLastCalledWith([]);
+    useLibraryStore.getState().applyMeta({ scanId: 5, tracks: [makeTrack(id, { mtime: 99 })] });
+    expect(spy).toHaveBeenLastCalledWith([id]);
+    spy.mockRestore();
   });
 
   it("applyChanged: дерево заменяется, added добавляется, removed чистится из реестра (нет ссылок)", () => {

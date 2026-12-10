@@ -35,6 +35,7 @@ const DEVICE_POLL: Duration = Duration::from_secs(2);
 /// Потолок интервала опроса, пока устройств нет вовсе.
 const DEVICE_POLL_MAX: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT_MESSAGE: &str = "Аудиодвижок не отвечает";
 
 /// Управляющий дескриптор движка (состояние Tauri).
 #[derive(Clone)]
@@ -64,12 +65,13 @@ impl PlayerHandle {
             Ok(r) => r,
             Err(RecvTimeoutError::Timeout) => {
                 cancelled.store(true, Ordering::SeqCst);
-                Err(AppError::new(
-                    AppErrorCode::Internal,
-                    "Аудиодвижок не отвечает",
-                ))
+                Err(AppError::new(AppErrorCode::Internal, TIMEOUT_MESSAGE))
             }
-            Err(RecvTimeoutError::Disconnected) => Err(engine_unavailable()),
+            // Задача была принята, но ответа нет: она запаниковала (движок перехватил панику).
+            Err(RecvTimeoutError::Disconnected) => Err(AppError::new(
+                AppErrorCode::Internal,
+                "Ошибка воспроизведения",
+            )),
         }
     }
 
@@ -78,7 +80,14 @@ impl PlayerHandle {
         let id_begin = id.clone();
         let req = self.call(move |c| Ok(c.begin_load(&id_begin, position)))?;
         let prepared = RodioBackend::prepare(&id, position);
-        self.call(move |c| c.finish_load(req, &id, position, prepared))
+        let result = self.call(move |c| c.finish_load(req, &id, position, prepared));
+        if matches!(&result, Err(e) if e.message == TIMEOUT_MESSAGE) {
+            // Ответ не дождались: задача отменена, а `loading` иначе остался бы навсегда.
+            let _ = self
+                .tx
+                .send(Box::new(move |c: &mut Core| c.cancel_load(req)));
+        }
+        result
     }
 
     fn toggle(&self) -> Result<(), AppError> {
@@ -297,6 +306,23 @@ mod tests {
             );
             eprintln!("{path}: duration={dur:?}");
         }
+    }
+
+    #[test]
+    fn deep_m4a_decoded_frames_define_end_position() {
+        // D-20: после окончания позиция = фактически декодированные кадры (≈ 1.1146 с у AAC с
+        // задержкой), а не длительность из контейнера.
+        use super::source::ControlledSource;
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/library/Разогрев/Вложенная папка/Deep.m4a");
+        let (dec, container) = open_decoder(p.to_str().unwrap(), 0.0).unwrap();
+        let (mut src, ctl) = ControlledSource::new(dec, false, 1.0);
+        while src.next().is_some() {}
+        assert!(ctl.is_finished() && !ctl.has_failed());
+        let pos = ctl.elapsed();
+        eprintln!("Deep.m4a: контейнер {container:?}, кадры {pos}");
+        assert!((pos - 1.1146).abs() < 0.002, "позиция {pos}");
+        assert!(pos >= container.unwrap_or(0.0));
     }
 
     #[test]

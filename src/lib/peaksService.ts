@@ -27,6 +27,7 @@ let eventsReady = false;
 const attempts = new Map<string, number>();
 // Фоновый запрос: набор id последнего отправленного, отложенный и время отправки.
 let lastBackground: ReadonlySet<string> | null = null;
+let sendingBackground: ReadonlySet<string> | null = null;
 let pendingBackground: readonly string[] | null = null;
 let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
 let lastBackgroundAt = Number.NEGATIVE_INFINITY;
@@ -133,12 +134,23 @@ const sameSet = (a: ReadonlySet<string> | null, ids: readonly string[]) => {
 };
 
 function sendBackground(ids: readonly string[]) {
-  lastBackground = new Set(ids);
+  const set = new Set(ids);
+  sendingBackground = set;
   lastBackgroundAt = Date.now();
-  try {
-    commands.requestPeaks([...ids], "background").catch((e: unknown) => logFailure("request_peaks(background)", e));
-  } catch (e) {
+  const fail = (e: unknown) => {
+    if (sendingBackground === set) sendingBackground = null;
     logFailure("request_peaks(background)", e);
+  };
+  try {
+    commands.requestPeaks([...ids], "background").then(() => {
+      // Набор запоминается только после успешного ответа IPC.
+      if (sendingBackground === set) {
+        lastBackground = set;
+        sendingBackground = null;
+      }
+    }, fail);
+  } catch (e) {
+    fail(e);
   }
 }
 
@@ -147,7 +159,7 @@ function sendBackground(ids: readonly string[]) {
  * id изменился, и не чаще раза в `BACKGROUND_INTERVAL_MS`; последнее значение досылается.
  */
 export function requestBackground(ids: readonly string[]): void {
-  if (pendingBackground === null && sameSet(lastBackground, ids)) return;
+  if (pendingBackground === null && (sameSet(lastBackground, ids) || sameSet(sendingBackground, ids))) return;
   pendingBackground = ids;
   if (backgroundTimer !== null) return;
   const wait = lastBackgroundAt + BACKGROUND_INTERVAL_MS - Date.now();
@@ -155,7 +167,7 @@ export function requestBackground(ids: readonly string[]): void {
     backgroundTimer = null;
     const next = pendingBackground;
     pendingBackground = null;
-    if (next && !sameSet(lastBackground, next)) sendBackground(next);
+    if (next && !sameSet(lastBackground, next) && !sameSet(sendingBackground, next)) sendBackground(next);
   };
   if (wait <= 0) fire();
   else backgroundTimer = setTimeout(fire, wait);
@@ -175,6 +187,7 @@ export function invalidate(ids: readonly string[]): void {
   }
   useTracksStore.getState().forgetExact(ids);
   for (const id of ids) notify(id);
+  for (const id of ids) if (listeners.has(id)) requestVisible(id);
 }
 
 /** Сбросить запомненную ошибку и запросить пики заново. */
@@ -246,6 +259,7 @@ export function resetForTests(): void {
   eventsReady = false;
   attempts.clear();
   lastBackground = null;
+  sendingBackground = null;
   pendingBackground = null;
   lastBackgroundAt = Number.NEGATIVE_INFINITY;
   if (backgroundTimer !== null) clearTimeout(backgroundTimer);

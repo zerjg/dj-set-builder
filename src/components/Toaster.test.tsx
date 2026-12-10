@@ -60,6 +60,15 @@ describe("Toaster", () => {
     expect(useToastsStore.getState().toasts).toHaveLength(4);
   });
 
+  it("лимит: сначала вытесняются тосты с таймером, постоянные — последними", () => {
+    render(<Toaster />);
+    act(() => void pushToast({ message: "постоянный", timeoutMs: 0 }));
+    for (let i = 0; i < 4; i++) act(() => void pushToast({ message: `t${i}` }));
+    expect(screen.getByText("постоянный")).toBeInTheDocument();
+    expect(screen.queryByText("t0")).toBeNull();
+    expect(useToastsStore.getState().toasts).toHaveLength(4);
+  });
+
   it("таймер на паузе при наведении", async () => {
     vi.useFakeTimers();
     render(<Toaster />);

@@ -11,6 +11,7 @@ vi.mock("@/ipc", () => ({
     playerPlay: vi.fn(),
     playerToggle: vi.fn(),
     playerSeek: vi.fn(),
+    playerStop: vi.fn(),
     playerSetVolume: vi.fn(),
     setAudioDevice: vi.fn(),
   },
@@ -24,6 +25,7 @@ vi.mock("@/ipc", () => ({
 const play = vi.mocked(commands.playerPlay);
 const toggle = vi.mocked(commands.playerToggle);
 const seek = vi.mocked(commands.playerSeek);
+const stop = vi.mocked(commands.playerStop);
 const setVol = vi.mocked(commands.playerSetVolume);
 
 const reset = () =>
@@ -34,6 +36,7 @@ beforeEach(() => {
   play.mockResolvedValue(null);
   toggle.mockResolvedValue(null);
   seek.mockResolvedValue(null);
+  stop.mockResolvedValue(null);
   setVol.mockResolvedValue(null);
   reset();
   useToastsStore.setState({ toasts: [] });
@@ -56,16 +59,46 @@ describe("player store", () => {
 
   it("PLY-03: клик по играющему треку — seek", async () => {
     usePlayerStore.setState({ trackId: "a", playing: true, duration: 100 });
-    await usePlayerStore.getState().clickWaveform("a", 0.5, 999);
+    await usePlayerStore.getState().clickWaveform("a", 0.5);
     expect(seek).toHaveBeenCalledWith(50);
     expect(play).not.toHaveBeenCalled();
   });
 
   it("PLY-03: текущий трек на паузе или доигравший — play с позиции клика", async () => {
     usePlayerStore.setState({ trackId: "a", playing: false, duration: 100 });
-    await usePlayerStore.getState().clickWaveform("a", 0.5, 999);
+    await usePlayerStore.getState().clickWaveform("a", 0.5);
     expect(play).toHaveBeenCalledWith("a", 50);
     expect(seek).not.toHaveBeenCalled();
+  });
+
+  it("D-20: длительность из пиков (knownDuration) приоритетнее длительности плеера", async () => {
+    usePlayerStore.setState({ trackId: "a", playing: true, duration: 100 });
+    await usePlayerStore.getState().clickWaveform("a", 0.5, 120);
+    expect(seek).toHaveBeenCalledWith(60);
+  });
+
+  it("PLY-10: ⏸ во время загрузки — playerStop; seekCurrent — playerSeek", async () => {
+    usePlayerStore.setState({ trackId: "a", loading: true });
+    await usePlayerStore.getState().togglePlay("a");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(toggle).not.toHaveBeenCalled();
+    await usePlayerStore.getState().seekCurrent(9);
+    expect(seek).toHaveBeenCalledWith(9);
+  });
+
+  it("трек сброшен во время игры без ended — тост об ошибке декодирования", () => {
+    const st = usePlayerStore.getState();
+    st.applyState({ trackId: "a", playing: true, loading: false, position: 1, duration: 5 });
+    st.applyState({ trackId: null, playing: false, loading: false, position: null, duration: null });
+    expect(useToastsStore.getState().toasts[0]?.message).toBe("Воспроизведение прервано: ошибка декодирования");
+  });
+
+  it("сброс после паузы или ended — без тоста", () => {
+    const st = usePlayerStore.getState();
+    st.applyState({ trackId: "a", playing: true, loading: false, position: 1, duration: 5 });
+    st.applyEnded({ trackId: "a" });
+    st.applyState({ trackId: null, playing: false, loading: false, position: null, duration: null });
+    expect(useToastsStore.getState().toasts).toHaveLength(0);
   });
 
   it("seekTo: играющий — seek, иначе play", async () => {

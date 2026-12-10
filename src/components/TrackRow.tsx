@@ -32,6 +32,7 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
   const isCurrent = usePlayerStore((s) => s.trackId === id);
   const playing = usePlayerStore((s) => s.trackId === id && s.playing);
   const loading = usePlayerStore((s) => s.trackId === id && s.loading);
+  const buttonLabel = loading ? "Отменить загрузку" : playing ? "Пауза" : "Играть";
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const isMissing = missing ?? track?.status === "missing";
   return (
@@ -52,8 +53,8 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
           data-current={isCurrent}
           data-loading={loading}
           aria-busy={loading}
-          aria-label={`${playing ? "Пауза" : "Играть"}: ${name}`}
-          title={playing ? "Пауза" : "Играть"}
+          aria-label={`${buttonLabel}: ${name}`}
+          title={buttonLabel}
           onClick={() => {
             void togglePlay(id);
           }}

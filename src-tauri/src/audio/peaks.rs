@@ -12,7 +12,7 @@
 //!   при `Visible`-запросе.
 //! - воркеры: `max(1, ядра - 1)` потоков, общая очередь + `Condvar`; видимые раньше фоновых; при
 //!   двух и более воркерах первый берёт только видимые; один id не считается дважды одновременно.
-//!   Потоки работают с пониженным приоритетом (macOS QoS utility, Windows below normal).
+//!   Потоки работают с пониженным приоритетом (macOS QoS utility, Windows режим фона); воркер видимых — обычного приоритета.
 
 mod cache;
 mod compute;
@@ -78,24 +78,37 @@ fn pool_size() -> usize {
     cores.saturating_sub(1).max(1)
 }
 
-/// Понижает приоритет текущего потока: пики не должны отбирать CPU у звука и UI (NFR-02/03).
-fn lower_thread_priority() {
+/// Приоритет потока расчёта: воркер видимых — обычный (macOS: user-initiated), фоновые —
+/// пониженный (macOS: utility; Windows: режим фона, снижает и приоритет ввода-вывода): пики не
+/// должны отбирать CPU и диск у звука и UI (NFR-02/03).
+fn set_thread_priority(foreground: bool) {
     #[cfg(target_os = "macos")]
     {
+        let class = if foreground {
+            libc::qos_class_t::QOS_CLASS_USER_INITIATED
+        } else {
+            libc::qos_class_t::QOS_CLASS_UTILITY
+        };
         // SAFETY: вызов без указателей, действует только на текущий поток.
         unsafe {
-            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+            libc::pthread_set_qos_class_self_np(class, 0);
         }
     }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
         };
-        // SAFETY: псевдодескриптор текущего потока, ничего не освобождаем.
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        if !foreground {
+            // SAFETY: псевдодескриптор текущего потока, ничего не освобождаем.
+            unsafe {
+                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+            }
         }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = foreground;
     }
 }
 
@@ -133,7 +146,7 @@ pub fn init(app: &tauri::AppHandle) {
         let _ = std::thread::Builder::new()
             .name("peaks-trim".into())
             .spawn(move || {
-                lower_thread_priority();
+                set_thread_priority(false);
                 let removed = cache::trim(&dir, MAX_CACHE_ENTRIES);
                 if removed > 0 {
                     eprintln!("[peaks] уборка кэша: удалено записей {removed}");
@@ -151,8 +164,8 @@ pub fn reset(app: &tauri::AppHandle) {
 }
 
 fn worker(sh: Arc<Shared>, first: bool) {
-    lower_thread_priority();
     let visible_only = first && sh.dedicated_visible;
+    set_thread_priority(visible_only);
     loop {
         let (id, prio) = {
             let mut g = lock(&sh.inner);
@@ -169,7 +182,7 @@ fn worker(sh: Arc<Shared>, first: bool) {
             let mut g = lock(&sh.inner);
             let notify = g.queue.finish(&id);
             if let Err((reason, Some(key))) = &res {
-                if *reason != PeaksErrorReason::Io {
+                if should_remember(*reason) {
                     g.errors.put(id.clone(), (*key, *reason));
                 }
             }
@@ -199,6 +212,12 @@ fn worker(sh: Arc<Shared>, first: bool) {
     }
 }
 
+/// Io — временный сбой; Cloud — после скачивания size и mtime те же, запомненный ключ блокировал
+/// бы расчёт навсегда (а проверка облака дешёвая).
+fn should_remember(reason: PeaksErrorReason) -> bool {
+    !matches!(reason, PeaksErrorReason::Io | PeaksErrorReason::Cloud)
+}
+
 fn io_reason(e: &std::io::Error) -> PeaksErrorReason {
     if e.kind() == std::io::ErrorKind::NotFound {
         PeaksErrorReason::NotFound
@@ -209,13 +228,14 @@ fn io_reason(e: &std::io::Error) -> PeaksErrorReason {
 
 /// Диск → расчёт. Результат расчёта с ошибкой в кэш не попадает.
 fn process(id: &str, cache_dir: Option<&Path>) -> Result<(Peaks, u64, Outcome), Failure> {
-    process_with(id, cache_dir, &compute::open_file)
+    process_with(id, cache_dir, &compute::open_file, &is_cloud_only)
 }
 
 fn process_with(
     id: &str,
     cache_dir: Option<&Path>,
     open: &compute::Opener,
+    is_cloud: &dyn Fn(&std::fs::Metadata) -> bool,
 ) -> Result<(Peaks, u64, Outcome), Failure> {
     let path = Path::new(id);
     let meta = std::fs::metadata(path).map_err(|e| (io_reason(&e), None))?;
@@ -235,7 +255,7 @@ fn process_with(
         }
     }
     // LIB-04: облачный файл без локальной копии не открываем (иначе запустим скачивание).
-    if is_cloud_only(&meta) {
+    if is_cloud(&meta) {
         return Err(fail(PeaksErrorReason::Cloud));
     }
     let (peaks, duration) = compute::compute_with(path, open).map_err(fail)?;
@@ -572,7 +592,12 @@ mod tests {
                 left: size / 2,
             }))
         };
-        let res = process_with(track.to_str().unwrap(), Some(&cache_dir), &opener);
+        let res = process_with(
+            track.to_str().unwrap(),
+            Some(&cache_dir),
+            &opener,
+            &is_cloud_only,
+        );
         assert_eq!(res.err().map(|f| f.0), Some(PeaksErrorReason::Io));
         assert!(!cache_dir.exists() || std::fs::read_dir(&cache_dir).unwrap().count() == 0);
         // Без обрыва тот же файл считается и кэшируется.
@@ -611,5 +636,37 @@ mod tests {
                 assert!((duration - r).abs() < 0.01, "{rel}: {duration} vs {r}");
             }
         }
+    }
+
+    #[test]
+    fn cloud_file_is_computed_after_download() {
+        assert!(!should_remember(PeaksErrorReason::Cloud));
+        assert!(!should_remember(PeaksErrorReason::Io));
+        assert!(should_remember(PeaksErrorReason::Decode));
+        assert!(should_remember(PeaksErrorReason::NotFound));
+        let dir = tempfile::tempdir().unwrap();
+        let track = dir.path().join("t.wav");
+        std::fs::copy(fixtures().join("Разогрев/01 Intro.wav"), &track).unwrap();
+        let id = track.to_str().unwrap();
+        let cache_dir = dir.path().join("peaks");
+        let r = process_with(id, Some(&cache_dir), &compute::open_file, &|_| true);
+        assert_eq!(r.err().map(|f| f.0), Some(PeaksErrorReason::Cloud));
+        // «Скачали»: файл тот же (size и mtime не менялись), проверка облака теперь false.
+        let r = process_with(id, Some(&cache_dir), &compute::open_file, &|_| false);
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn truncated_file_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fixtures().join("Разогрев/02 Медленный.flac");
+        let bytes = std::fs::read(&src).unwrap();
+        let cut = dir.path().join("cut.flac");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        let cache_dir = dir.path().join("peaks");
+        let r = process(cut.to_str().unwrap(), Some(&cache_dir));
+        println!("обрезанный flac: {:?}", r.as_ref().err().map(|f| f.0));
+        assert!(r.is_err());
+        assert!(!cache_dir.exists() || std::fs::read_dir(&cache_dir).unwrap().count() == 0);
     }
 }

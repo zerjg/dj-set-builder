@@ -65,6 +65,11 @@ pub struct ControlledSource<S: Source> {
     step: f32,
     counted: u64,
     done: bool,
+    /// Отдаём тишину (пауза), целыми кадрами.
+    silent: bool,
+    /// Номер сэмпла в текущем кадре (0 — граница кадра).
+    phase: u16,
+    channels: u16,
 }
 
 impl<S: Source> ControlledSource<S> {
@@ -91,6 +96,9 @@ impl<S: Source> ControlledSource<S> {
                 step,
                 counted: 0,
                 done: false,
+                silent: false,
+                phase: 0,
+                channels: channels.max(1),
             },
             ctl,
         )
@@ -121,21 +129,34 @@ impl<S: Source> Iterator for ControlledSource<S> {
         } else if self.gain > target {
             self.gain = (self.gain - self.step).max(target);
         }
-        if self.gain <= 0.0 && target <= 0.0 {
-            if stopping {
+        // Вход в тишину, выход из неё и завершение — только на границе кадра, иначе после паузы
+        // каналы поменялись бы местами (L/R со сдвигом на сэмпл).
+        if self.phase == 0 {
+            if stopping && self.gain <= 0.0 {
                 self.done = true;
                 self.publish();
                 return None;
             }
-            if paused {
-                // Тишина без чтения декодера; позицию публикуем для точного чтения на паузе.
+            if self.silent {
+                if paused {
+                    self.publish();
+                } else {
+                    self.silent = false;
+                }
+            } else if paused && self.gain <= 0.0 {
+                self.silent = true;
                 self.publish();
-                return Some(0.0);
             }
+        }
+        if self.silent {
+            // Тишина целыми кадрами без чтения декодера.
+            self.phase = (self.phase + 1) % self.channels;
+            return Some(0.0);
         }
         match catch_unwind(AssertUnwindSafe(|| self.inner.next())) {
             Ok(Some(s)) => {
                 self.counted += 1;
+                self.phase = (self.phase + 1) % self.channels;
                 if self.counted.is_multiple_of(PUBLISH_EVERY) {
                     self.publish();
                 }
@@ -160,6 +181,9 @@ impl<S: Source> Iterator for ControlledSource<S> {
 
 impl<S: Source> Source for ControlledSource<S> {
     fn current_span_len(&self) -> Option<usize> {
+        if self.silent {
+            return None;
+        }
         self.inner.current_span_len()
     }
     fn channels(&self) -> ChannelCount {
@@ -219,6 +243,114 @@ mod tests {
             panic_at,
             n: 0,
         }
+    }
+
+    /// Стерео: чётные сэмплы +1 (L), нечётные −1 (R).
+    struct Stereo {
+        n: u64,
+        left: u64,
+    }
+    impl Iterator for Stereo {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            if self.left == 0 {
+                return None;
+            }
+            self.left -= 1;
+            self.n += 1;
+            Some(if self.n % 2 == 1 { 1.0 } else { -1.0 })
+        }
+    }
+    impl Source for Stereo {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> ChannelCount {
+            nz!(2)
+        }
+        fn sample_rate(&self) -> SampleRate {
+            nz!(1000)
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    fn assert_lr_intact(out: &[f32]) {
+        for (i, v) in out.iter().enumerate() {
+            if i % 2 == 0 {
+                assert!(*v >= 0.0, "L ожидался на {i}, получили {v}");
+            } else {
+                assert!(*v <= 0.0, "R ожидался на {i}, получили {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn pause_keeps_channel_order_for_any_pause_length() {
+        for pre in [0usize, 1, 7, 40, 41] {
+            for pause_len in [1usize, 2, 5, 6, 33, 100, 101] {
+                for start_paused in [false, true] {
+                    let (mut s, ctl) = ControlledSource::new(
+                        Stereo {
+                            n: 0,
+                            left: 100_000,
+                        },
+                        start_paused,
+                        1.0,
+                    );
+                    let mut out = Vec::new();
+                    if start_paused {
+                        for _ in 0..pause_len {
+                            out.extend(s.next());
+                        }
+                        ctl.set_paused(false);
+                    }
+                    for _ in 0..pre {
+                        out.extend(s.next());
+                    }
+                    ctl.set_paused(true);
+                    for _ in 0..pause_len {
+                        out.extend(s.next());
+                    }
+                    ctl.set_paused(false);
+                    for _ in 0..80 {
+                        out.extend(s.next());
+                    }
+                    assert_lr_intact(&out);
+                    assert!(out.iter().any(|v| *v > 0.9), "звук вернулся");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stop_ends_on_frame_boundary() {
+        for pre in [10usize, 11] {
+            let (mut s, ctl) = ControlledSource::new(
+                Stereo {
+                    n: 0,
+                    left: 100_000,
+                },
+                false,
+                1.0,
+            );
+            let mut out: Vec<f32> = (0..pre).filter_map(|_| s.next()).collect();
+            ctl.stop();
+            out.extend(std::iter::from_fn(|| s.next()));
+            assert_eq!(out.len() % 2, 0, "pre={pre}");
+            assert_lr_intact(&out);
+        }
+    }
+
+    #[test]
+    fn paused_source_reports_unknown_span() {
+        let (mut s, ctl) = ControlledSource::new(Stereo { n: 0, left: 1000 }, false, 1.0);
+        ctl.set_paused(true);
+        for _ in 0..40 {
+            s.next();
+        }
+        assert_eq!(s.current_span_len(), None);
     }
 
     #[test]

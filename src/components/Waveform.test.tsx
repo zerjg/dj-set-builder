@@ -14,14 +14,16 @@ vi.mock("@/ipc", () => ({
 
 const clickWaveform = vi.fn(() => Promise.resolve());
 const seekTo = vi.fn(() => Promise.resolve());
+const seekCurrent = vi.fn(() => Promise.resolve());
 const togglePlay = vi.fn(() => Promise.resolve());
 
 beforeEach(() => {
   peaksService.resetForTests();
   clickWaveform.mockClear();
   seekTo.mockClear();
+  seekCurrent.mockClear();
   togglePlay.mockClear();
-  usePlayerStore.setState({ trackId: null, playing: false, loading: false, position: 0, duration: null, clickWaveform, seekTo, togglePlay });
+  usePlayerStore.setState({ trackId: null, playing: false, loading: false, position: 0, duration: null, clickWaveform, seekTo, seekCurrent, togglePlay });
 });
 
 const mockRect = (el: HTMLElement) =>
@@ -106,16 +108,17 @@ describe("Waveform", () => {
     );
     const [a, b] = screen.getAllByRole("slider") as [HTMLElement, HTMLElement];
     fireEvent.keyDown(a, { key: "ArrowRight" });
-    expect(seekTo).toHaveBeenLastCalledWith("a", 25);
+    expect(seekCurrent).toHaveBeenLastCalledWith(30);
     fireEvent.keyDown(a, { key: "ArrowLeft" });
-    expect(seekTo).toHaveBeenLastCalledWith("a", 15);
+    expect(seekCurrent).toHaveBeenLastCalledWith(10);
     fireEvent.keyDown(a, { key: "Home" });
-    expect(seekTo).toHaveBeenLastCalledWith("a", 0);
+    expect(seekCurrent).toHaveBeenLastCalledWith(0);
     fireEvent.keyDown(a, { key: "End" });
-    expect(seekTo).toHaveBeenLastCalledWith("a", 100);
-    seekTo.mockClear();
-    fireEvent.keyDown(b, { key: "ArrowRight" });
+    expect(seekCurrent).toHaveBeenLastCalledWith(100);
     expect(seekTo).not.toHaveBeenCalled();
+    seekCurrent.mockClear();
+    fireEvent.keyDown(b, { key: "ArrowRight" });
+    expect(seekCurrent).not.toHaveBeenCalled();
   });
 
   it("перезапрашивает пики, если они пропали (invalidate)", async () => {

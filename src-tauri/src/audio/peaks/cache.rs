@@ -147,11 +147,14 @@ pub fn clear_dir(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
-/// LRU фиксированной ёмкости (линейный порядок: на 500 элементах этого достаточно).
+/// LRU фиксированной ёмкости с O(1) на операцию (амортизированно): порядок хранится очередью
+/// пар (ключ, поколение), «обновление» кладёт в конец новую пару, а запись с устаревшим
+/// поколением пропускается при вытеснении. Очередь сжимается, когда устаревших пар становится много.
 pub struct Lru<V> {
     cap: usize,
-    map: HashMap<String, V>,
-    order: VecDeque<String>, // front — самый старый
+    map: HashMap<String, (V, u64)>,
+    order: VecDeque<(String, u64)>, // front — самый старый
+    gen: u64,
 }
 
 impl<V: Clone> Lru<V> {
@@ -160,40 +163,50 @@ impl<V: Clone> Lru<V> {
             cap: cap.max(1),
             map: HashMap::new(),
             order: VecDeque::new(),
+            gen: 0,
         }
     }
 
-    fn touch(&mut self, k: &str) {
-        if let Some(i) = self.order.iter().position(|x| x == k) {
-            if let Some(s) = self.order.remove(i) {
-                self.order.push_back(s);
-            }
+    fn next_gen(&mut self) -> u64 {
+        self.gen += 1;
+        self.gen
+    }
+
+    fn compact(&mut self) {
+        if self.order.len() > self.cap * 2 + 16 {
+            let map = &self.map;
+            self.order
+                .retain(|(k, g)| map.get(k).is_some_and(|(_, cur)| cur == g));
         }
     }
 
     pub fn get(&mut self, k: &str) -> Option<V> {
-        let v = self.map.get(k).cloned()?;
-        self.touch(k);
+        let g = self.next_gen();
+        let (v, cur) = self.map.get_mut(k)?;
+        *cur = g;
+        let v = v.clone();
+        self.order.push_back((k.to_string(), g));
+        self.compact();
         Some(v)
     }
 
     pub fn put(&mut self, k: String, v: V) {
-        if self.map.insert(k.clone(), v).is_some() {
-            self.touch(&k);
-            return;
-        }
-        self.order.push_back(k);
-        while self.order.len() > self.cap {
-            if let Some(old) = self.order.pop_front() {
+        let g = self.next_gen();
+        self.map.insert(k.clone(), (v, g));
+        self.order.push_back((k, g));
+        while self.map.len() > self.cap {
+            let Some((old, og)) = self.order.pop_front() else {
+                break;
+            };
+            if self.map.get(&old).is_some_and(|(_, cur)| *cur == og) {
                 self.map.remove(&old);
             }
         }
+        self.compact();
     }
 
     pub fn remove(&mut self, k: &str) {
-        if self.map.remove(k).is_some() {
-            self.order.retain(|x| x != k);
-        }
+        self.map.remove(k);
     }
 
     pub fn clear(&mut self) {
@@ -337,5 +350,28 @@ mod tests {
         assert!(read(&sub, 1, "/a").is_none());
         assert!(sub.join("2.peaks.tmp").exists());
         clear_dir(&dir.path().join("nope")); // не паникует
+    }
+
+    #[test]
+    fn lru_is_fast_on_many_hits() {
+        let mut l: Lru<u32> = Lru::new(20_000);
+        for i in 0..20_000 {
+            l.put(format!("/m/{i}"), i);
+        }
+        let t = std::time::Instant::now();
+        for r in 0..5 {
+            for i in 0..20_000 {
+                assert_eq!(l.get(&format!("/m/{i}")), Some(i));
+            }
+            let _ = r;
+        }
+        let el = t.elapsed();
+        println!("LRU: 100000 попаданий при 20000 записей: {el:?}");
+        assert!(el < std::time::Duration::from_secs(2));
+        assert_eq!(l.len(), 20_000);
+        assert!(l.order.len() <= 20_000 * 2 + 16 + 1);
+        l.put("new".into(), 1);
+        assert_eq!(l.len(), 20_000);
+        assert_eq!(l.get("/m/0"), None); // самый давний по последнему обращению
     }
 }

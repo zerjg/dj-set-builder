@@ -16,7 +16,7 @@ const PLAYHEAD = "#e6e8ec";
 const BAR_W = 2;
 const BAR_STEP = 3;
 /** Шаг клавиш ←/→ (KEY-04), секунды. */
-export const SEEK_STEP_S = 5;
+export const SEEK_STEP_S = 10;
 
 export interface WaveformProps {
   id: TrackId;
@@ -41,10 +41,11 @@ export function Waveform({ id, duration: tagDuration = null, progressColor = ACC
   const stateDuration = usePlayerStore((s) => (s.trackId === id ? s.duration : null));
   const clickWaveform = usePlayerStore((s) => s.clickWaveform);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
-  const seekTo = usePlayerStore((s) => s.seekTo);
+  const seekCurrent = usePlayerStore((s) => s.seekCurrent);
   const dpr = useDevicePixelRatio();
 
-  const duration = stateDuration ?? peaks?.duration ?? tagDuration;
+  // D-20: единая шкала дорожки — длительность из пиков; длительность плеера и теги — пока пиков нет.
+  const duration = peaks?.duration ?? stateDuration ?? tagDuration;
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const listWidth = useListWidth();
@@ -151,7 +152,7 @@ export function Waveform({ id, duration: tagDuration = null, progressColor = ACC
     if (target === null) return;
     e.preventDefault();
     e.stopPropagation();
-    void seekTo(id, Math.min(duration, Math.max(0, target)));
+    void seekCurrent(Math.min(duration, Math.max(0, target)));
   };
 
   const hoverTime = hover && duration ? formatDuration(hover.frac * duration) : null;

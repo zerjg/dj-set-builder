@@ -45,4 +45,11 @@ describe("TrackRow: кнопка ▶/⏸ (TRK-03)", () => {
     render(<TrackRow id="a" track={makeTrack("a")} />);
     expect(screen.getByTestId("play-spinner")).toBeInTheDocument();
   });
+
+  it("PLY-10: при loading кнопка «Отменить загрузку», клик → togglePlay", async () => {
+    usePlayerStore.setState({ trackId: "a", playing: false, loading: true });
+    render(<TrackRow id="a" track={makeTrack("a")} />);
+    await userEvent.click(screen.getByRole("button", { name: /^Отменить загрузку: / }));
+    expect(togglePlay).toHaveBeenCalledWith("a");
+  });
 });

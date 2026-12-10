@@ -151,18 +151,13 @@ impl<B: Backend> PlayerCore<B> {
         self.selected_device.as_deref()
     }
 
+    /// Позиция по фактически проигранным кадрам (D-20): длительностью из контейнера не ограничивается.
     fn position_of(track: &Track<B::Voice>) -> f64 {
         if track.ended {
             return track.position;
         }
         match &track.voice {
-            Some(v) => {
-                let pos = v.position();
-                match track.duration {
-                    Some(d) => pos.min(d),
-                    None => pos,
-                }
-            }
+            Some(v) => v.position(),
             None => track.position,
         }
     }
@@ -190,7 +185,8 @@ impl<B: Backend> PlayerCore<B> {
                 playing: !t.paused && !t.ended,
                 loading: false,
                 position: Self::position_of(t),
-                duration: t.duration,
+                // D-20: длительность не меньше позиции (контейнер может занижать, например AAC).
+                duration: t.duration.map(|d| d.max(Self::position_of(t))),
             },
         }
     }
@@ -314,10 +310,19 @@ impl<B: Backend> PlayerCore<B> {
         if req != self.request {
             return Err(superseded());
         }
-        let prepared = prepared?;
-        let Some(old) = self.track.as_ref() else {
+        let Some(old) = self.track.as_mut() else {
             return Ok(());
         };
+        if old.voice.is_none() {
+            // Гонка: трек доиграл (tick) между begin_seek и finish_seek. Seek применяется как для
+            // трека без голоса: позиция меняется, трек остаётся на паузе, `ended` сбрасывается.
+            old.position = target;
+            old.ended = false;
+            old.paused = true;
+            self.push_state();
+            return Ok(());
+        }
+        let prepared = prepared?;
         let paused = old.paused;
         let loaded = self.backend.start(prepared, target, paused, self.volume)?;
         // Новый голос готов — старый отбрасывается (затухает за несколько миллисекунд).
@@ -366,9 +371,11 @@ impl<B: Backend> PlayerCore<B> {
                     self.track = None;
                     self.push_state();
                 } else if voice.is_finished() {
-                    let pos = track.duration.unwrap_or_else(|| voice.position());
+                    // D-20: конец трека — фактически проигранные кадры; длительность подтягивается к ним.
+                    let pos = voice.position();
                     track.ended = true;
                     track.position = pos;
+                    track.duration = track.duration.map(|d| d.max(pos));
                     track.voice = None;
                     let id = track.id.clone();
                     self.push_state();
@@ -395,10 +402,7 @@ impl<B: Backend> PlayerCore<B> {
         if now.saturating_duration_since(since) >= IDLE_CLOSE && self.backend.is_open() {
             if let Some(t) = self.track.as_mut() {
                 if let Some(v) = t.voice.take() {
-                    t.position = match t.duration {
-                        Some(d) => v.position().min(d),
-                        None => v.position(),
-                    };
+                    t.position = v.position();
                 }
             }
             self.backend.close_output();
@@ -523,12 +527,29 @@ impl<B: Backend> PlayerCore<B> {
         self.new_request();
         self.loading = None;
         self.track = None;
-        self.selected_device = None;
+        let was_selected = self.selected_device.take().is_some();
         self.backend.forget_device_choice();
+        // Переоткрывать выход нужно, только если играем не на системном устройстве.
         if self.backend.is_open() {
-            let _ = self.backend.open_device(None);
+            let on_system = !was_selected
+                && match (self.backend.active_device(), self.backend.list_devices()) {
+                    (Some(active), Ok(list)) => {
+                        list.iter().any(|d| d.is_default && d.name == active)
+                    }
+                    _ => false,
+                };
+            if !on_system {
+                let _ = self.backend.open_device(None);
+            }
         }
         self.push_state();
+    }
+
+    /// Отмена ожидания `finish_load` (таймаут команды): сбросить `loading`, если запрос ещё актуален.
+    pub fn cancel_load(&mut self, req: u64) {
+        if req == self.request && self.loading.take().is_some() {
+            self.push_state();
+        }
     }
 
     /// После паники в движке: трек сброшен, движок продолжает работать.
@@ -948,6 +969,7 @@ mod tests {
         sh.borrow().voices[0].pos.set(50.0);
         core.tick(now);
         assert_eq!(core.take_events().len(), 1, "пока играет: одно состояние");
+        sh.borrow().voices[0].pos.set(100.0);
         sh.borrow().voices[0].finished.set(true);
         core.tick(now);
         let ev = core.take_events();
@@ -1197,6 +1219,7 @@ mod tests {
     fn device_switch_of_ended_track_does_not_reload() {
         let (mut core, sh) = setup();
         core.play(&id("/a"), 0.0).unwrap();
+        sh.borrow().voices[0].pos.set(100.0);
         sh.borrow().voices[0].finished.set(true);
         core.tick(Instant::now());
         core.take_events();
@@ -1295,5 +1318,70 @@ mod tests {
         core.take_events();
         core.recover_from_panic();
         assert!(last_state(&mut core).track_id.is_none());
+    }
+
+    #[test]
+    fn d20_position_not_clamped_and_duration_follows_position() {
+        let (mut core, sh) = setup();
+        core.play(&id("/a"), 0.0).unwrap();
+        // Декодер отдал больше кадров, чем сообщал контейнер (задержка AAC).
+        sh.borrow().voices[0].pos.set(100.5);
+        let s = core.state();
+        assert_eq!(s.position, 100.5);
+        assert_eq!(s.duration, Some(100.5));
+        sh.borrow().voices[0].finished.set(true);
+        core.take_events();
+        core.tick(Instant::now());
+        let s = last_state(&mut core);
+        assert_eq!(s.position, 100.5);
+        assert_eq!(s.duration, Some(100.5));
+        assert!(!s.playing);
+    }
+
+    #[test]
+    fn seek_race_with_end_between_begin_and_finish() {
+        let (mut core, sh) = setup();
+        core.play(&id("/a"), 0.0).unwrap();
+        let (req, _, target) = core.begin_seek(20.0).unwrap();
+        sh.borrow().voices[0].pos.set(100.0);
+        sh.borrow().voices[0].finished.set(true);
+        core.tick(Instant::now()); // трек доиграл
+        core.take_events();
+        let starts = sh.borrow().starts.len();
+        core.finish_seek(req, target, Fake::prepare("/a", target))
+            .unwrap();
+        let s = last_state(&mut core);
+        assert!(!s.playing, "после конца seek оставляет остановку");
+        assert_eq!(s.position, 20.0);
+        assert_eq!(sh.borrow().starts.len(), starts, "голос не создаётся");
+        core.tick(Instant::now());
+        assert!(core.take_events().is_empty(), "ended не повторяется");
+        assert_eq!(core.toggle(), Some((id("/a"), 20.0)));
+    }
+
+    #[test]
+    fn cancel_load_resets_loading_only_for_current_request() {
+        let (mut core, _) = setup();
+        let r1 = core.begin_load(&id("/a"), 0.0);
+        let r2 = core.begin_load(&id("/b"), 0.0);
+        core.take_events();
+        core.cancel_load(r1);
+        assert!(core.take_events().is_empty());
+        assert!(core.state().loading);
+        core.cancel_load(r2);
+        let s = last_state(&mut core);
+        assert!(!s.loading && s.track_id.is_none());
+    }
+
+    #[test]
+    fn reset_on_system_device_does_not_reopen_output() {
+        let (mut core, sh) = setup();
+        let opens = sh.borrow().opens;
+        core.reset();
+        assert_eq!(sh.borrow().opens, opens);
+        core.set_device(Some("USB".into())).unwrap();
+        let opens = sh.borrow().opens;
+        core.reset();
+        assert_eq!(sh.borrow().opens, opens + 1, "был выбран USB — переоткрыть");
     }
 }

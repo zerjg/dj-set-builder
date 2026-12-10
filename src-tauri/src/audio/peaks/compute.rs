@@ -139,6 +139,9 @@ fn map_sym(e: &SymError) -> PeaksErrorReason {
     }
 }
 
+/// Доля известного числа кадров, ниже которой результат считается неполным.
+const MIN_COMPLETENESS: f64 = 0.99;
+
 /// Подряд идущих ошибок демультиплексора, после которых сдаёмся (защита от вечного цикла).
 const MAX_CONSECUTIVE_ERRORS: u32 = 1000;
 
@@ -183,6 +186,8 @@ pub fn compute_with(path: &Path, open: &Opener) -> Result<(Vec<i8>, f64), PeaksE
         .map_err(|e| map_sym(&e))?
         .format;
     let (mut decoder, mut track_id) = make_decoder(format.as_ref())?;
+    let expected_frames = format.default_track().and_then(|t| t.codec_params.n_frames);
+    let mut broke_other = false;
 
     let mut binner = Binner::new();
     let mut rate: Option<u32> = None;
@@ -206,8 +211,11 @@ pub fn compute_with(path: &Path, open: &Opener) -> Result<(Vec<i8>, f64), PeaksE
                 }
                 continue;
             }
-            // Прочее (Unsupported, Limit): берём прочитанное, если оно есть.
-            Err(_) => break,
+            // Прочее (Unsupported, Limit): берём прочитанное, если оно есть и полное (см. ниже).
+            Err(_) => {
+                broke_other = true;
+                break;
+            }
         };
         if packet.track_id() != track_id {
             continue;
@@ -241,12 +249,25 @@ pub fn compute_with(path: &Path, open: &Opener) -> Result<(Vec<i8>, f64), PeaksE
                 decoder = d;
                 track_id = t;
             }
-            Err(_) => break,
+            Err(_) => {
+                broke_other = true;
+                break;
+            }
         }
     }
     let rate = rate.filter(|r| *r > 0).ok_or(PeaksErrorReason::Decode)?;
     if binner.total_frames() == 0 {
         return Err(PeaksErrorReason::Decode);
+    }
+    // Недобор больше 1 % от известного числа кадров — результат неполный, в кэш не годится.
+    if let Some(n) = expected_frames.filter(|n| *n > 0) {
+        if (binner.total_frames() as f64) < n as f64 * MIN_COMPLETENESS {
+            return Err(if broke_other {
+                PeaksErrorReason::Decode
+            } else {
+                PeaksErrorReason::Io
+            });
+        }
     }
     let duration = binner.total_frames() as f64 / rate as f64;
     Ok((binner.finish(), duration))

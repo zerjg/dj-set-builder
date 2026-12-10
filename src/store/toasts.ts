@@ -69,7 +69,16 @@ export const useToastsStore = create<ToastsState>()((set, get) => {
       timers.set(id, t);
       start(id, t, timeoutMs);
       set((s) => ({ toasts: [...s.toasts, { id, message, kind, action }] }));
-      for (const old of get().toasts.slice(0, -MAX_TOASTS)) get().dismiss(old.id);
+      // Лишние вытесняются начиная с самых старых; тосты без таймера (`timeoutMs: 0`) — в последнюю очередь.
+      let excess = get().toasts.length - MAX_TOASTS;
+      if (excess > 0) {
+        const candidates = [...get().toasts.filter((x) => x.id !== id)];
+        candidates.sort((a, b) => Number((timers.get(a.id)?.timeoutMs ?? 0) <= 0) - Number((timers.get(b.id)?.timeoutMs ?? 0) <= 0));
+        for (const old of candidates) {
+          if (excess-- <= 0) break;
+          get().dismiss(old.id);
+        }
+      }
       return id;
     },
     dismiss: (id) => {

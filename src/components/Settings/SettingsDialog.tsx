@@ -79,6 +79,8 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
     ...(devices ?? []).map((d) => ({ value: d.name, label: d.name, note: d.isDefault ? "системное" : undefined })),
   ];
 
+  const checkedIdx = options.findIndex((o) => o.value === audioDevice);
+
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50">
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
@@ -107,12 +109,14 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
           <legend className="mb-1 text-sm text-muted">Аудиовыход</legend>
           {devices === null && !failed && <p className="text-sm text-muted">Загрузка…</p>}
           {(devices !== null || failed) &&
-            options.map((o) => (
+            options.map((o, i) => (
               <label key={o.value ?? "__default"} className="flex cursor-pointer items-center gap-2 text-sm">
                 <input
                   type="radio"
                   name="audio-device"
                   checked={audioDevice === o.value}
+                  // Одна остановка Tab на группу: отмеченная, а без отмеченной — первая (как в `tabStops`).
+                  tabIndex={(checkedIdx === -1 ? i === 0 : i === checkedIdx) ? 0 : -1}
                   onChange={() => {
                     void selectAudioDevice(o.value);
                   }}

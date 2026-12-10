@@ -101,6 +101,25 @@ describe("peaksService", () => {
     expect(useTracksStore.getState().tracks.a?.duration).toBe(77);
   });
 
+  it("invalidate: смонтированная строка с ошибкой перезапрашивает пики", () => {
+    svc.subscribePeaks("a", () => undefined);
+    onError({ payload: { id: "a", reason: "decode" } });
+    svc.invalidate(["a"]);
+    vi.advanceTimersByTime(100);
+    expect(req).toHaveBeenCalledWith(["a"], "visible");
+  });
+
+  it("фоновый набор не запоминается после отказа IPC", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.setSystemTime(100_000);
+    req.mockRejectedValueOnce({ code: "internal", message: "x" });
+    svc.requestBackground(["a"]);
+    await vi.advanceTimersByTimeAsync(0);
+    svc.requestBackground(["a"]);
+    await vi.advanceTimersByTimeAsync(svc.BACKGROUND_INTERVAL_MS + 10);
+    expect(req).toHaveBeenCalledTimes(2);
+  });
+
   it("отклонённый visible-запрос повторяется через 2 с, максимум 3 попытки", async () => {
     req.mockRejectedValue({ code: "internal", message: "x" });
     vi.spyOn(console, "error").mockImplementation(() => undefined);

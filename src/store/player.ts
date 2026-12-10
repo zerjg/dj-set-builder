@@ -46,7 +46,9 @@ export interface PlayerStoreState extends PlayerSnapshot {
    * с этой позиции (`player_play`: другой, на паузе, доигравший).
    */
   seekTo: (id: TrackId, seconds: number) => Promise<void>;
-  /** PLY-04: кнопка ▶/⏸. */
+  /** KEY-04: перемотка текущего трека без запуска (`player_seek`; у доигравшего Rust тоже только меняет позицию). */
+  seekCurrent: (seconds: number) => Promise<void>;
+  /** PLY-04, PLY-10: кнопка ▶/⏸. */
   togglePlay: (id: TrackId) => Promise<void>;
   /** PLY-07: сразу в стор, в Rust — с троттлингом. */
   setVolume: (v: number) => void;
@@ -125,12 +127,15 @@ export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
       else await run(() => commands.playerPlay(id, seconds));
     },
 
+    seekCurrent: (seconds) => run(() => commands.playerSeek(seconds)),
+
     clickWaveform: async (id, fraction, knownDuration) => {
       const f = clamp01(fraction);
       const s = get();
       const current = s.trackId === id;
+      // D-20: шкала дорожки — длительность из пиков (её передаёт `Waveform`); длительность плеера — запасная.
       const duration =
-        (current ? s.duration : null) ?? knownDuration ?? useTracksStore.getState().tracks[id]?.duration ?? null;
+        knownDuration ?? (current ? s.duration : null) ?? useTracksStore.getState().tracks[id]?.duration ?? null;
       // PLY-03: играющий трек перематывается; без длительности перематывать некуда.
       if (current && s.playing && duration === null) return;
       // PLY-02, D-05, PLY-03: остальные случаи запускают с позиции клика; без длительности (TRK-05) — с начала.
@@ -138,7 +143,10 @@ export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
     },
 
     togglePlay: async (id) => {
-      if (get().trackId === id) await run(() => commands.playerToggle());
+      const s = get();
+      // PLY-10: пока трек загружается, ⏸ отменяет загрузку.
+      if (s.trackId === id && s.loading) await run(() => commands.playerStop());
+      else if (s.trackId === id) await run(() => commands.playerToggle());
       else await run(() => commands.playerPlay(id, 0));
     },
 
@@ -151,6 +159,11 @@ export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
 
     applyState: (evt) => {
       syncLoading(evt);
+      const prev = get();
+      // Трек сброшен во время игры без `player:ended` и без остановки из UI — сбой декодирования.
+      if (prev.trackId !== null && prev.playing && evt.trackId === null) {
+        pushToast({ kind: "error", message: "Воспроизведение прервано: ошибка декодирования" });
+      }
       set({
         trackId: evt.trackId,
         playing: evt.playing,

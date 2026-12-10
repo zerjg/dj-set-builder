@@ -269,6 +269,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     applyMeta: (evt) => {
       const { scanId, pendingScanId } = get();
       if (evt.scanId !== scanId && evt.scanId !== pendingScanId) return;
+      const known = useTracksStore.getState().tracks;
+      // Файл изменён на месте (size/mtime другие): пики и точная длительность устарели.
+      invalidate(evt.tracks.filter((t) => known[t.id] && (known[t.id]?.size !== t.size || known[t.id]?.mtime !== t.mtime)).map((t) => t.id));
       useTracksStore.getState().upsertTracks(evt.tracks);
     },
     applyChanged: (evt) => {
