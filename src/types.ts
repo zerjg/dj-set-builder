@@ -1,8 +1,7 @@
-import type { SECTION_IDS } from "@/config/sections";
-
 export type TrackId = string; // нормализованный абсолютный путь
 export type EntryId = string; // uuid
-export type SectionId = (typeof SECTION_IDS)[number];
+/** Идентификаторы секций (SPEC §7). */
+export type SectionId = "flowing" | "staccato" | "chaos" | "lyrical" | "stillness";
 
 export interface Track {
   id: TrackId;

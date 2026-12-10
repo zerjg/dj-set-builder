@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultSections, useSetStore } from "@/store/set";
 import { TopBar } from "./TopBar";
 
@@ -16,7 +16,7 @@ const startEdit = async () => {
 describe("TopBar", () => {
   it("показывает 0:00", () => {
     render(<TopBar />);
-    expect(screen.getByText("0:00")).toBeTruthy();
+    expect(screen.getByText("0:00")).toBeInTheDocument();
   });
 
   it("Enter сохраняет с trim", async () => {
@@ -43,5 +43,70 @@ describe("TopBar", () => {
     await userEvent.clear(input);
     await userEvent.type(input, "{Enter}");
     expect(useSetStore.getState().setName).toBe("Мой сет");
+  });
+
+  it("blur сохраняет", async () => {
+    render(
+      <>
+        <TopBar />
+        <button type="button">другой</button>
+      </>,
+    );
+    const input = await startEdit();
+    await userEvent.clear(input);
+    await userEvent.type(input, "Через blur");
+    await userEvent.click(screen.getByRole("button", { name: "другой" }));
+    expect(useSetStore.getState().setName).toBe("Через blur");
+    expect(screen.getByRole("button", { name: "другой" })).toHaveFocus();
+  });
+
+  it("Esc не сохраняет, даже при последующем blur", async () => {
+    render(<TopBar />);
+    const input = await startEdit();
+    await userEvent.clear(input);
+    await userEvent.type(input, "Другое{Escape}");
+    fireEvent.blur(input);
+    await userEvent.tab();
+    expect(useSetStore.getState().setName).toBe("Мой сет");
+  });
+
+  it("Tab по шапке не открывает редактирование", async () => {
+    render(<TopBar />);
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: /Название сета/ })).toHaveFocus();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("Enter: setSetName ровно один раз, фокус на кнопке названия", async () => {
+    const spy = vi.spyOn(useSetStore.getState(), "setSetName");
+    useSetStore.setState({ setSetName: spy });
+    render(<TopBar />);
+    const input = await startEdit();
+    await userEvent.clear(input);
+    await userEvent.type(input, "Один раз{Enter}");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith("Один раз");
+    expect(screen.getByRole("button", { name: /Название сета/ })).toHaveFocus();
+  });
+
+  it("IME: Enter/Esc во время композиции не завершают редактирование", async () => {
+    render(<TopBar />);
+    const input = await startEdit();
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("textbox", { name: "Название сета" })).toBeInTheDocument();
+  });
+
+  it("Enter и Esc в поле не всплывают", async () => {
+    const onKey = vi.fn();
+    document.addEventListener("keydown", onKey);
+    render(<TopBar />);
+    const input = await startEdit();
+    await userEvent.type(input, "{Enter}");
+    expect(onKey).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /Название сета/ }));
+    await userEvent.keyboard("{Escape}");
+    expect(onKey).not.toHaveBeenCalled();
+    document.removeEventListener("keydown", onKey);
   });
 });

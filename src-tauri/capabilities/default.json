@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Минимальные разрешения главного окна",
   "windows": ["main"],
-  "permissions": ["core:default", "window-state:default", "dialog:default"]
+  "permissions": ["core:default"]
 }

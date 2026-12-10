@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:
@@ -20,12 +21,6 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     steps:
-      # Без конвертации LF -> CRLF на Windows: иначе rustfmt/golden-тесты/diff
-      # видят другие окончания строк. Шаг стоит ДО checkout.
-      - name: Disable autocrlf
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
@@ -53,20 +48,20 @@ jobs:
       - name: Frontend tests
         run: npm test
 
-      # fmt и clippy не зависят от ОС — достаточно macOS.
+      # fmt не зависит от ОС — достаточно macOS.
       - name: cargo fmt
         if: runner.os == 'macOS'
         working-directory: src-tauri
         run: cargo fmt --check
 
+      # clippy на обеих ОС: cfg(windows)/cfg(macos)-код проверяется только там.
       - name: cargo clippy
-        if: runner.os == 'macOS'
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: cargo test
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       # Биндинги tauri-specta должны быть закоммичены актуальными.
       # Только macOS (LF, один источник правды).

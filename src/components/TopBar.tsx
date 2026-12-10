@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDownIcon, GearIcon, PencilIcon, VolumeIcon } from "@/components/icons";
 import { setTotalDuration } from "@/lib/duration";
 import { formatDuration } from "@/lib/format";
 import { useSetStore } from "@/store/set";
@@ -7,56 +8,81 @@ import type { Track, TrackId } from "@/types";
 // TODO этап 2: треки из library store
 const NO_TRACKS: Record<TrackId, Track> = {};
 
+// Одинаковая геометрия поля и кнопки названия: ширина не прыгает при входе в редактирование.
+const NAME_BOX = "box-border h-8 w-72 shrink-0 rounded border px-2 text-sm text-text outline-none";
+
 function SetNameEditor() {
   const setName = useSetStore((s) => s.setName);
   const setSetName = useSetStore((s) => s.setSetName);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
-  const cancelled = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const done = useRef(true); // редактирование завершено (защита от двойного сохранения Enter + blur)
+  const refocus = useRef(false);
+
+  useEffect(() => {
+    if (editing) inputRef.current?.focus();
+  }, [editing]);
+
+  useEffect(() => {
+    if (!editing && refocus.current) {
+      refocus.current = false;
+      buttonRef.current?.focus();
+    }
+  }, [editing]);
 
   const start = () => {
-    cancelled.current = false;
+    done.current = false;
     setDraft(setName);
     setEditing(true);
   };
-  const finish = () => {
-    if (!cancelled.current) setSetName(draft);
+  /** `byKey` — завершено клавишей: возвращаем фокус на кнопку; при blur фокус не трогаем. */
+  const finish = (save: boolean, byKey: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    if (save) setSetName(draft);
+    refocus.current = byKey;
     setEditing(false);
   };
 
   if (editing) {
     return (
       <input
-        autoFocus
+        ref={inputRef}
         aria-label="Название сета"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onFocus={(e) => e.target.select()}
-        onBlur={finish}
+        onBlur={() => finish(true, false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          else if (e.key === "Escape") {
-            cancelled.current = true;
-            e.currentTarget.blur();
+          // WKWebView: compositionend приходит раньше keydown, поэтому isComposing уже false — смотрим keyCode 229.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(true, true);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(false, true);
           }
         }}
-        className="w-72 rounded border border-accent bg-panel-2 px-2 py-1 text-sm text-text outline-none"
+        className={`${NAME_BOX} border-accent bg-panel-2`}
       />
     );
   }
   return (
     <button
+      ref={buttonRef}
       type="button"
       onClick={start}
-      onFocus={start}
       title={setName}
       aria-label={`Название сета: ${setName}. Нажмите, чтобы изменить`}
-      className="flex max-w-72 cursor-text items-center gap-2 rounded px-2 py-1 text-sm font-semibold hover:bg-panel-2"
+      className={`${NAME_BOX} flex cursor-text items-center gap-2 border-transparent font-semibold hover:bg-panel-2`}
     >
-      <span className="truncate">{setName}</span>
-      <span aria-hidden className="text-muted">
-        ✎
-      </span>
+      <span className="min-w-0 flex-1 truncate text-left">{setName}</span>
+      <PencilIcon className="h-3.5 w-3.5 shrink-0 text-muted" />
     </button>
   );
 }
@@ -74,7 +100,7 @@ export function TopBar() {
         Σ <span className="text-text tabular-nums">{formatDuration(total)}</span>
       </div>
       <div className="ml-auto flex items-center gap-2">
-        <span aria-hidden>🔊</span>
+        <VolumeIcon className="h-4 w-4 text-muted" />
         <input
           type="range"
           min={0}
@@ -91,9 +117,10 @@ export function TopBar() {
         disabled
         title="Этап 7"
         aria-label="Экспорт"
-        className="rounded border border-border bg-panel-2 px-3 py-1 text-sm text-muted opacity-60"
+        className="flex items-center gap-1 rounded border border-border bg-panel-2 px-3 py-1 text-sm text-muted opacity-60"
       >
-        Экспорт ▾
+        Экспорт
+        <ChevronDownIcon className="h-3.5 w-3.5" />
       </button>
       <button
         type="button"
@@ -102,7 +129,7 @@ export function TopBar() {
         aria-label="Настройки"
         className="rounded border border-border bg-panel-2 px-2 py-1 text-sm text-muted opacity-60"
       >
-        ⚙
+        <GearIcon />
       </button>
     </header>
   );

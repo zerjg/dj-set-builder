@@ -15,6 +15,7 @@ describe("formatDuration", () => {
   });
   it("округляет вниз и защищается от мусора", () => {
     expect(formatDuration(59.9)).toBe("0:59");
+    expect(formatDuration(3599.99)).toBe("59:59");
     expect(formatDuration(-5)).toBe("0:00");
     expect(formatDuration(NaN)).toBe("0:00");
   });
@@ -64,6 +65,13 @@ describe("setTotalDuration", () => {
     const tracks = { a: track("a", 100), b: track("b"), c: track("c", 20.5) };
     expect(entriesDuration(section(["a", "a", "b", "zzz"]).entries, tracks)).toBe(200);
     expect(setTotalDuration([section(["a", "c"]), section(["a", "b"])], tracks)).toBe(220.5);
+  });
+  it("округляется только итог при отображении, не слагаемые", () => {
+    const tracks = { a: track("a", 30.6), b: track("b", 30.6) };
+    const secs = [section(["a"]), section(["b"])];
+    // по секциям: floor(30.6)+floor(30.6) = 60, но Σ = 61.2 -> 1:01
+    expect(formatDuration(entriesDuration(secs[0]!.entries, tracks))).toBe("0:30");
+    expect(formatDuration(setTotalDuration(secs, tracks))).toBe("1:01");
   });
 });
 
