@@ -1,3 +1,4 @@
+import { DragHandle, type DragData } from "@/components/DragDrop/DragDrop";
 import { memo } from "react";
 import { CloseIcon, GripIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { Waveform } from "@/components/Waveform";
@@ -24,9 +25,10 @@ export interface TrackRowProps {
   accentColor?: string;
   /** Файл пропал (этап 6): строка приглушается. */
   missing?: boolean;
+  dragData?: DragData;
 }
 
-function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }: TrackRowProps) {
+function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, dragData }: TrackRowProps) {
   const name = trackDisplayName(track, id);
   const duration = track?.duration;
   const isCurrent = usePlayerStore((s) => s.trackId === id);
@@ -41,14 +43,14 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
       style={{
         height: TRACK_ROW_HEIGHT,
         paddingLeft: 8 + indent,
-        ...(accentColor ? { borderLeft: `3px solid ${accentColor}` } : null),
+        ...(accentColor ? { borderLeft: `3px solid ${accentColor}`, backgroundColor: `${accentColor}18` } : null),
       }}
     >
       <div className="flex h-5 items-center gap-2">
-        {/* Этап 4: перетаскивание (TRK-06) */}
-        <GripIcon className="h-4 w-4 shrink-0 cursor-grab text-muted" />
+        {dragData ? <DragHandle data={dragData}><GripIcon className="h-4 w-4 shrink-0 text-muted" /><span className="min-w-0 truncate text-sm" title={track?.path ?? id}>{name}</span></DragHandle> : <GripIcon className="h-4 w-4 shrink-0 cursor-grab text-muted" />}
         <button
           type="button"
+          disabled={isMissing}
           data-testid="play-button"
           data-current={isCurrent}
           data-loading={loading}
@@ -74,9 +76,8 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
             <PlayIcon className="h-3.5 w-3.5" />
           )}
         </button>
-        <span className="min-w-0 flex-1 truncate text-sm" title={track?.path ?? id}>
-          {name}
-        </span>
+        {!dragData && <span className="min-w-0 flex-1 truncate text-sm" title={track?.path ?? id}>{name}</span>}
+        {isMissing && <span className="text-xs text-muted">Файл не найден</span>}
         <span className="shrink-0 text-xs tabular-nums text-muted">
           {typeof duration === "number" ? formatDuration(duration) : UNKNOWN_DURATION}
         </span>
@@ -92,7 +93,7 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
           </button>
         )}
       </div>
-      <Waveform id={id} duration={duration} progressColor={accentColor} label={name} inset={16 + indent + (accentColor ? 3 : 0)} />
+      {isMissing ? <div className="h-7 rounded bg-panel-2" aria-label="Дорожка недоступна" /> : <Waveform id={id} duration={duration} progressColor={accentColor} label={name} inset={16 + indent + (accentColor ? 3 : 0)} />}
     </div>
   );
 }

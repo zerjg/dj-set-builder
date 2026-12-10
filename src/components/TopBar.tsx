@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, GearIcon, PencilIcon, VolumeIcon } from "@/components/icons";
+import { ExportDialog } from "@/components/ExportDialog/ExportDialog";
 import { SettingsDialog } from "@/components/Settings/SettingsDialog";
 import { setTotalDuration } from "@/lib/duration";
 import { formatDuration } from "@/lib/format";
@@ -90,6 +91,8 @@ export function TopBar() {
   const sections = useSetStore((s) => s.sections);
   const volume = usePlayerStore((s) => s.volume);
   const setVolume = usePlayerStore((s) => s.setVolume);
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportRef = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const gearRef = useRef<HTMLButtonElement>(null);
   const closeSettings = () => {
@@ -120,10 +123,11 @@ export function TopBar() {
       </div>
       <button
         type="button"
-        disabled
-        title="Этап 7"
+        ref={exportRef}
+        onClick={() => setExportOpen(true)}
+        aria-haspopup="dialog"
         aria-label="Экспорт"
-        className="flex items-center gap-1 rounded border border-border bg-panel-2 px-3 py-1 text-sm text-muted opacity-60"
+        className="flex items-center gap-1 rounded border border-border bg-panel-2 px-3 py-1 text-sm text-text hover:border-accent"
       >
         Экспорт
         <ChevronDownIcon className="h-3.5 w-3.5" />
@@ -139,6 +143,7 @@ export function TopBar() {
       >
         <GearIcon />
       </button>
+      {exportOpen && <ExportDialog onClose={() => { setExportOpen(false); exportRef.current?.focus(); }} />}
       {settingsOpen && <SettingsDialog onClose={closeSettings} />}
     </header>
   );

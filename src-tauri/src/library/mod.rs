@@ -34,8 +34,8 @@ use tauri_specta::Event;
 
 pub(crate) mod meta;
 mod natural;
-mod path;
-mod scan;
+pub(crate) mod path;
+pub(crate) mod scan;
 mod state;
 mod watch;
 
@@ -195,7 +195,7 @@ fn begin_scan(
     state.check_fresh(scan_id)?;
     let norm = path::normalize_path(std::path::Path::new(root));
     scan::check_root(&norm)?;
-    let cancel = state.accept(scan_id)?;
+    let cancel = state.accept(scan_id, norm.to_str().map(str::to_owned))?;
     Ok((norm, cancel))
 }
 

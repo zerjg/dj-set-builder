@@ -1,3 +1,7 @@
+import { DropZone } from "@/components/DragDrop/DragDrop";
+import { TrackRow } from "@/components/TrackRow";
+import { trackDisplayName } from "@/lib/trackDisplay";
+import { useSetStore } from "@/store/set";
 import { entriesDuration } from "@/lib/duration";
 import { formatDuration, formatTrackCount } from "@/lib/format";
 import { ChevronDownIcon, ChevronRightIcon } from "@/components/icons";
@@ -14,7 +18,7 @@ export function SectionView({ section, index, tracks, onToggle }: Props) {
   const { name, color, collapsed, entries } = section;
   return (
     <section aria-label={name} className="overflow-hidden rounded-md border border-border bg-panel" style={{ borderLeft: `4px solid ${color}` }}>
-      <button
+      <DropZone id={`section-header:${section.id}`} data={{ kind: "section", section: section.id }}><button
         type="button"
         onClick={onToggle}
         aria-expanded={!collapsed}
@@ -29,15 +33,19 @@ export function SectionView({ section, index, tracks, onToggle }: Props) {
         <span className="shrink-0 text-muted">
           · {formatTrackCount(entries.length)} · {formatDuration(entriesDuration(entries, tracks))}
         </span>
-      </button>
+      </button></DropZone>
       {!collapsed && (
-        <div className="p-2">
+        <DropZone id={`section:${section.id}`} data={{ kind: "section", section: section.id }} className="p-2 min-h-14">
           {entries.length === 0 && (
             <div className="flex h-14 items-center justify-center rounded border border-dashed border-border text-xs text-muted">
               Перетащите треки сюда
             </div>
           )}
-        </div>
+          {entries.map((entry, entryIndex) => <div key={entry.entryId}>
+            <DropZone id={`section-insert:${entry.entryId}`} data={{ kind: "section", section: section.id, index: entryIndex }} className="border-t-2 border-transparent">
+            <TrackRow id={entry.trackId} track={tracks[entry.trackId]} accentColor={color} onRemove={() => useSetStore.getState().removeEntry(entry.entryId)} dragData={{ kind: "set", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
+          </div>)}
+        </DropZone>
       )}
     </section>
   );
