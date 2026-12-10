@@ -1,7 +1,9 @@
 mod app_info;
 pub mod audio;
+pub mod export;
 pub mod library;
 pub mod model;
+pub mod session;
 mod window_guard;
 
 use tauri::webview::PageLoadEvent;
@@ -25,6 +27,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             audio::player::player_set_volume,
             audio::player::list_audio_devices,
             audio::player::set_audio_device,
+            session::expand_paths,
+            session::session_load,
+            session::session_save,
+            session::session_close,
+            export::pick_export_directory,
+            export::export_set,
         ])
         .events(collect_events![
             library::LibraryMetaEvent,
@@ -34,6 +42,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             audio::PlayerStateEvent,
             audio::PlayerEndedEvent,
             audio::DeviceLostEvent,
+            session::SessionCloseRequested,
         ])
 }
 

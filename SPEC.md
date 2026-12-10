@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Версия спецификации | **1.5.0** |
+| Версия спецификации | **1.5.1** |
 | Дата | 2026-12-10 |
 | Статус | Утверждена. Идёт разработка (§13) |
 | Рабочее название | DJ Set Builder (bundle id: `com.djsetbuilder.desktop`, D-14) |
@@ -347,14 +347,16 @@ interface PlayerState {         // не сохраняется
 | `scan_library(root, scanId) -> LibraryScan { scanId, root, tree: FolderNode, tracks: Track[] }` | Быстрое сканирование по именам. `scanId` выдаёт UI, он строго возрастает (D-18). Сначала проверяется корень: если он недоступен, команда возвращает ошибку, а текущая библиотека продолжает работать. Затем отменяются предыдущее сканирование и слежение и запускаются фоновая загрузка тегов и слежение за папкой. Запрос со `scanId`, не больше последнего принятого, отклоняется с кодом `superseded`. Повторный вызов — «Пересканировать» |
 | `request_peaks(ids: TrackId[], priority: 'visible' \| 'background')` | Поставить расчёт пиков в очередь. `visible` — в начало очереди, `background` заменяет фоновую очередь целиком. Для `visible` уже посчитанные пики приходят сразу событием `peaks:ready`; для `background` попадание в кэш события не даёт (не перегружать IPC), UI запросит пики как `visible`, когда строка станет видимой. Ошибки фоновых расчётов тоже не порождают событий: Rust запоминает их в памяти по ключу файла и отдаёт `peaks:error`, когда трек запросят как `visible`. UI повторяет фоновый запрос, только когда меняется набор треков библиотеки, и не чаще раза в 2 с |
 | `get_peaks(id) -> Option<Peaks>` | Взять пики из кэша без расчёта |
-| `expand_paths(paths: String[]) -> { tracks: Track[], skipped: u32 }` | Развернуть брошенные из ОС пути |
+| `expand_paths(paths: String[]) -> ExpandedPaths { tracks: Track[], skipped: u32 }` | Развернуть брошенные из ОС пути |
 | `player_play(id, position)` · `player_toggle()` · `player_seek(position)` · `player_stop()` · `player_set_volume(v)` | Управление плеером. `id` — путь к файлу (D-17), позиция в секундах, громкость 0…1 |
 | `list_audio_devices() -> AudioDevice[] { name, isDefault }` · `set_audio_device(name?)` | Аудиовыходы. `null` — системный по умолчанию. При смене устройства играющий трек продолжается с той же позиции |
-| `session_load() -> Session` · `session_save(Session)` | Сессия (save с debounce) |
+| `session_load() -> SessionLoad { session, notice, readOnly }` · `session_save(session)` | Сессия (save с debounce). При отсутствии сохранения `session` равна `null`. При неподдерживаемой версии `readOnly: true`, запись блокируется и сообщается причина |
+| `session_close(session: Session \| null)` | После `session:close-requested`: записать последний снимок и закрыть главное окно. `null` передаётся, если запись сессии отключена или состояние ещё не восстановлено |
 | `session_save_copy(path)` · `session_import(path)` · `session_reveal()` | SES-07 |
 | `check_tracks(ids) -> Status[]` · `find_candidates(id) -> String[]` · `relink(id, newPath)` | SES-08 |
 | `detect_virtualdj_dir() -> Option<String>` | EXP-08 |
-| `export_set(req: ExportRequest) -> ExportReport` | Экспорт |
+| `pick_export_directory() -> Option<String>` | Нативный выбор папки экспорта. `None` — пользователь отменил |
+| `export_set(req: ExportRequest) -> ExportReport { written, conflicts, skipped }` | MVP: M3U8 (§9.5). Запрос передаёт папку, корень библиотеки, название, структуру, секции, используемые треки и `overwrite`. Если обнаружены конфликты без подтверждения, команда возвращает их пути без записи. После подтверждения запрос повторяется с `overwrite: true` |
 | `clear_peaks_cache()` | CFG-04 |
 | `app_info() -> { version, os }` | Служебная: версия приложения и ОС, проверка IPC (этап 1) |
 
@@ -373,6 +375,7 @@ interface PlayerState {         // не сохраняется
 | `player:state` | `{ trackId, playing, loading, position, duration }` примерно 10 раз в секунду во время воспроизведения и сразу при любом изменении. `loading = true` — файл `trackId` открывается (PLY-10), звука ещё нет. Если трек сбросился (`trackId = null`) во время воспроизведения без `player:ended` и без команды из UI (сбой декодера, файл недоступен при смене устройства), UI показывает уведомление «Воспроизведение прервано». Между событиями UI интерполирует позицию через `requestAnimationFrame` |
 | `player:ended` | `{ trackId }`. После него плеер остановлен, трек остаётся текущим с позицией в конце (PLY-06) |
 | `player:device-lost` | `{ name }` — выбранное устройство пропало, плеер перешёл на системное (PLY-08) |
+| `session:close-requested` | Главное окно ждёт ответа `session_close`; UI передаёт актуальный снимок (SES-01) |
 
 События библиотеки несут `scanId` сканирования, к которому относятся. События могут прийти раньше ответа `scan_library`: UI принимает события для последнего отправленного и для текущего `scanId`, а остальные игнорирует. Треки, теги которых прочитать не удалось, в `library:meta` не отправляются, чтобы не затирать уже известные теги.
 
@@ -414,8 +417,9 @@ scripts/gen-fixtures.sh   — генерация тестовых аудиофа
   "setName": "Ecstatic Dance 2026-12-10",
   "libraryRoot": "/Users/.../Music/Ecstatic",   // или null
   "tracks": {
-    "<TrackId>": { "path": "...", "size": 0, "mtime": 0, "source": "library",
-                   "title": "...", "artist": "...", "duration": 312.4 }
+    "<TrackId>": { "id": "<TrackId>", "path": "...", "size": 0, "mtime": 0, "source": "library",
+                   "title": "...", "artist": "...", "duration": 312.4,
+                   "bpm": null, "key": null, "status": "ok" }
   },
   "customPlaylist": [ { "entryId": "...", "trackId": "..." } ],
   "sections": [
@@ -649,3 +653,4 @@ scripts/gen-fixtures.sh   — генерация тестовых аудиофа
 | 1.4.3 | 2026-12-10 | §8.4: правила для агентов перенесены из `CLAUDE.md` в `AGENTS.md` (общие для Claude Code и Codex), добавлены `docs/COORDINATOR.md`, `docs/HANDOFF.md`, `scripts/gen-fixtures.sh` |
 | 1.4.4 | 2026-12-10 | `docs/COORDINATOR.md`: модели исполнителей и ревьюеров для Codex |
 | 1.5.0 | 2026-12-10 | Решение пользователя: промежуточная веха MVP (§13.1) перед этапом 4 — сет, кастомный плейлист, файлы из Finder, сохранение сессии, экспорт M3U8; отложенное перечислено. В §13 у этапов 4–7 отмечено, что вошло в MVP |
+| 1.5.1 | 2026-12-10 | Контракты MVP: ответы загрузки и закрытия сессии, импорт файлов из ОС, выбор папки и отчёт экспорта M3U8 (§8.2–8.3), поля трека в сессии (§9.1) |

@@ -22,7 +22,7 @@ pub enum TrackStatus {
 }
 
 /// Трек (SPEC §7). Необязательные поля в TS — `T | null` (D-17).
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
     pub id: TrackId,
@@ -42,6 +42,41 @@ pub struct Track {
     pub bpm: Option<f64>,
     pub key: Option<String>,
     pub status: TrackStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SectionId {
+    Flowing,
+    Staccato,
+    Chaos,
+    Lyrical,
+    Stillness,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub entry_id: String,
+    pub track_id: TrackId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: SectionId,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportStructure {
+    Full,
+    Sections,
+    Both,
 }
 
 /// Узел дерева библиотеки (SPEC §7, LIB-02).
