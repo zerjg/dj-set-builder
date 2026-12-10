@@ -88,17 +88,69 @@ fn read_tags_inner(path: &Path) -> Option<Tagged> {
     Some(out)
 }
 
-/// Возвращает копию трека с заполненными тегами (ошибка чтения — трек без изменений).
-pub fn with_tags(track: &Track) -> Track {
-    let mut t = track.clone();
-    if let Some(m) = read_tags(Path::new(&track.path)) {
-        t.title = m.title;
-        t.artist = m.artist;
-        t.duration = m.duration;
-        t.bpm = m.bpm;
-        t.key = m.key;
+/// macOS: `SF_DATALESS` в `st_flags` — содержимое файла не лежит на диске (iCloud, File Provider).
+#[cfg(any(target_os = "macos", test))]
+pub const SF_DATALESS: u32 = 0x4000_0000;
+/// Windows: `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`.
+#[cfg(any(windows, test))]
+pub const WIN_ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+/// Windows: `FILE_ATTRIBUTE_RECALL_ON_OPEN`.
+#[cfg(any(windows, test))]
+pub const WIN_ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
+/// Windows: `FILE_ATTRIBUTE_OFFLINE`.
+#[cfg(any(windows, test))]
+pub const WIN_ATTR_OFFLINE: u32 = 0x0000_1000;
+
+/// macOS: файл без локальной копии (по флагам `st_flags`).
+#[cfg(any(target_os = "macos", test))]
+pub fn is_dataless_flags(st_flags: u32) -> bool {
+    st_flags & SF_DATALESS != 0
+}
+
+/// Windows: файл-заглушка облака (OneDrive «файлы по запросу» и т. п.), чтение которого
+/// запустит скачивание.
+#[cfg(any(windows, test))]
+pub fn is_cloud_attrs(attrs: u32) -> bool {
+    attrs & (WIN_ATTR_RECALL_ON_DATA_ACCESS | WIN_ATTR_RECALL_ON_OPEN | WIN_ATTR_OFFLINE) != 0
+}
+
+/// Файла нет на диске (облако, LIB-04): теги не читаем, чтобы не запускать скачивание.
+/// Смотрим только метаданные, файл не открывается.
+pub fn is_cloud_only(meta: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        is_dataless_flags(meta.st_flags())
     }
-    t
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        is_cloud_attrs(meta.file_attributes())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Копия трека с заполненными тегами. `None`, если теги отправлять не нужно: файл облачный
+/// (LIB-04), его не удалось прочитать (заблокирован, битый, удалён во время чтения) —
+/// иначе UI затёр бы уже известные теги пустыми. Успешно прочитанный файл без тегов даёт `Some`.
+pub fn with_tags(track: &Track) -> Option<Track> {
+    let path = Path::new(&track.path);
+    let meta = std::fs::metadata(path).ok()?;
+    if is_cloud_only(&meta) {
+        return None;
+    }
+    let m = read_tags(path)?;
+    let mut t = track.clone();
+    t.title = m.title;
+    t.artist = m.artist;
+    t.duration = m.duration;
+    t.bpm = m.bpm;
+    t.key = m.key;
+    Some(t)
 }
 
 /// Читает теги всех `tracks` в пуле и отдаёт пачки в `emit` (в вызывающем потоке).
@@ -120,31 +172,34 @@ pub fn load_meta(
             if producer_cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let _ = tx.send(with_tags(t));
+            if let Some(t) = with_tags(t) {
+                let _ = tx.send(t);
+            }
         });
     });
 
     let mut batch: Vec<Track> = Vec::with_capacity(BATCH_SIZE);
-    let mut last_emit = Instant::now() - BATCH_INTERVAL;
+    let mut last_emit: Option<Instant> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
+        let since_emit = last_emit.map_or(BATCH_INTERVAL, |t| t.elapsed());
         let wait = BATCH_INTERVAL
-            .saturating_sub(last_emit.elapsed())
+            .saturating_sub(since_emit)
             .max(Duration::from_millis(5));
         match rx.recv_timeout(wait) {
             Ok(t) => batch.push(t),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        let due = last_emit.elapsed() >= BATCH_INTERVAL;
+        let due = last_emit.is_none_or(|t| t.elapsed() >= BATCH_INTERVAL);
         if !batch.is_empty() && (batch.len() >= BATCH_SIZE || due) {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
             emit(std::mem::take(&mut batch));
-            last_emit = Instant::now();
+            last_emit = Some(Instant::now());
         }
     }
     if !batch.is_empty() && !cancel.load(Ordering::Relaxed) {
@@ -207,6 +262,70 @@ mod tests {
         std::fs::write(&p, b"definitely not audio").unwrap();
         let _ = read_tags(&p); // не паникует
         assert!(read_tags(&dir.path().join("missing.flac")).is_none());
+    }
+
+    #[test]
+    fn unreadable_files_yield_no_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.mp3");
+        let garbage = dir.path().join("broken.mp3");
+        std::fs::write(&garbage, b"definitely not audio").unwrap();
+        let mk = |p: &Path| {
+            let id = p.to_string_lossy().into_owned();
+            Track {
+                id: id.clone(),
+                path: id,
+                size: 1,
+                mtime: 1,
+                source: crate::model::TrackSource::Library,
+                title: Some("Старое".into()),
+                artist: None,
+                duration: None,
+                bpm: None,
+                key: None,
+                status: crate::model::TrackStatus::Ok,
+            }
+        };
+        assert!(with_tags(&mk(&missing)).is_none());
+        assert!(with_tags(&mk(&garbage)).is_none());
+
+        // В пачку не попадают ни такие треки, ни читаемые «без тегов» не теряются.
+        let pool = build_pool().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ok = fixtures().join("Track 2.mp3");
+        let mut got: Vec<Track> = Vec::new();
+        load_meta(
+            &pool,
+            vec![mk(&missing), mk(&garbage), mk(&ok)],
+            &cancel,
+            |b| got.extend(b),
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, ok.to_string_lossy());
+        assert!(
+            got[0].title.is_none(),
+            "читаемый файл без тегов отправляется чистым"
+        );
+        assert!(got[0].duration.is_some());
+    }
+
+    #[test]
+    fn cloud_predicates() {
+        assert!(is_dataless_flags(0x4000_0000));
+        assert!(is_dataless_flags(0x4000_0000 | 0x20));
+        assert!(!is_dataless_flags(0x20));
+        assert!(!is_dataless_flags(0));
+        assert!(is_cloud_attrs(0x0040_0000));
+        assert!(is_cloud_attrs(0x0004_0000 | 0x20));
+        assert!(is_cloud_attrs(0x0000_1000));
+        assert!(!is_cloud_attrs(0x20));
+        assert!(!is_cloud_attrs(0x2 | 0x4));
+    }
+
+    #[test]
+    fn local_files_are_not_cloud_only() {
+        let m = std::fs::metadata(fixtures().join("Tagged.mp3")).unwrap();
+        assert!(!is_cloud_only(&m));
     }
 
     #[test]

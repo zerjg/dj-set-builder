@@ -1,5 +1,5 @@
-import { memo, useMemo } from "react";
-import { Virtuoso } from "react-virtuoso";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from "react-virtuoso";
 import { CollapsiblePanel } from "@/components/CollapsiblePanel";
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, RefreshIcon } from "@/components/icons";
 import { TrackRow } from "@/components/TrackRow";
@@ -13,7 +13,9 @@ const FOLDER_ROW_HEIGHT = 28;
 
 const HEADER_BTN =
   "flex h-6 w-6 cursor-pointer items-center justify-center rounded text-muted hover:bg-panel-2 hover:text-text disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted";
-const PRIMARY_BTN = "cursor-pointer rounded border border-border bg-panel-2 px-3 py-1.5 text-sm text-text hover:border-accent";
+const PRIMARY_BTN_SM =
+  "cursor-pointer rounded border border-border px-2 py-1 text-text hover:border-accent disabled:cursor-default disabled:opacity-40 disabled:hover:border-border";
+const PRIMARY_BTN = "cursor-pointer rounded border border-border bg-panel-2 px-3 py-1.5 text-sm text-text hover:border-accent disabled:cursor-default disabled:opacity-40 disabled:hover:border-border";
 
 const FolderRow = memo(function FolderRow({
   row,
@@ -25,9 +27,11 @@ const FolderRow = memo(function FolderRow({
   const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
   const Folder = row.expanded ? FolderOpenIcon : FolderIcon;
   return (
+    // eslint-disable-next-line jsx-a11y/role-supports-aria-props -- уровень вложенности папки (этап 2)
     <button
       type="button"
       aria-expanded={row.expanded}
+      aria-level={row.depth + 1}
       title={row.path}
       onClick={() => onToggle(row.path)}
       className="flex w-full cursor-pointer items-center gap-1.5 pr-2 text-left text-sm hover:bg-panel-2"
@@ -53,9 +57,23 @@ function Tree() {
   const toggleFolder = useLibraryStore((s) => s.toggleFolder);
   const expanded = useMemo(() => new Set(expandedFolders), [expandedFolders]);
   const rows = useMemo(() => (tree ? flattenTree(tree, expanded) : []), [tree, expanded]);
+  const ref = useRef<VirtuosoHandle>(null);
+  // Снимок читается один раз при монтировании (после сворачивания панели список строится заново).
+  const [initialState] = useState(() => useLibraryStore.getState().listState ?? undefined);
+
+  // Перед размонтированием (панель свёрнута) сохраняем позицию прокрутки и измеренные размеры.
+  // Cleanup layout-эффекта родителя выполняется раньше, чем сбрасывается ref Virtuoso.
+  useLayoutEffect(
+    () => () => {
+      ref.current?.getState((snapshot: StateSnapshot) => useLibraryStore.getState().setListState(snapshot));
+    },
+    [],
+  );
 
   return (
     <Virtuoso
+      ref={ref}
+      restoreStateFrom={initialState}
       data={rows}
       style={{ height: "100%" }}
       computeItemKey={(_, row) => (row.kind === "folder" ? `f:${row.path}` : `t:${row.id}`)}
@@ -79,6 +97,8 @@ export function LibraryPanel() {
   const error = useLibraryStore((s) => s.error);
   const chooseRoot = useLibraryStore((s) => s.chooseRoot);
   const rescan = useLibraryStore((s) => s.rescan);
+  const rootAvailable = useLibraryStore((s) => s.rootAvailable);
+  const picking = useLibraryStore((s) => s.picking);
 
   const scanning = status === "scanning";
   const run = (p: Promise<void>) => {
@@ -87,60 +107,67 @@ export function LibraryPanel() {
 
   const headerActions = (
     <>
-      <button
-        type="button"
-        onClick={() => run(chooseRoot())}
-        disabled={scanning}
-        aria-label="Сменить папку"
-        title="Сменить папку"
-        className={HEADER_BTN}
-      >
-        <FolderOpenIcon />
-      </button>
       {root !== null && (
-        <button
-          type="button"
-          onClick={() => run(rescan())}
-          disabled={scanning}
-          aria-label="Пересканировать"
-          title="Пересканировать"
-          className={HEADER_BTN}
-        >
-          <RefreshIcon />
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={() => run(chooseRoot())}
+            disabled={picking}
+            aria-label="Сменить папку"
+            title="Сменить папку"
+            className={HEADER_BTN}
+          >
+            <FolderOpenIcon />
+          </button>
+          <button
+            type="button"
+            onClick={() => run(rescan())}
+            disabled={picking}
+            aria-label="Пересканировать"
+            title="Пересканировать"
+            className={HEADER_BTN}
+          >
+            <RefreshIcon />
+          </button>
+        </>
       )}
     </>
   );
 
+  const hasLibrary = tree !== null;
   let body;
-  if (status === "error") {
+  if (status === "error" && !hasLibrary) {
     body = (
       <div role="alert" className="flex flex-col items-center gap-3 p-4 text-center text-sm">
         <p className="text-text">{error}</p>
-        <button type="button" onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
+        <button type="button" disabled={picking} onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
           Выбрать другую папку
         </button>
       </div>
     );
-  } else if (root === null) {
-    body = (
-      <div className="flex justify-center p-4">
-        <button type="button" onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
-          Выбрать папку с музыкой
-        </button>
-      </div>
-    );
-  } else if (tree === null) {
+  } else if (!hasLibrary && scanning) {
     body = (
       <p role="status" className="p-4 text-center text-sm text-muted">
         Сканирование…
       </p>
     );
+  } else if (!hasLibrary) {
+    body = (
+      <div className="flex justify-center p-4">
+        <button type="button" disabled={picking} onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
+          Выбрать папку с музыкой
+        </button>
+      </div>
+    );
   } else if (tree.folders.length === 0 && tree.files.length === 0) {
     body = <p className="p-4 text-center text-sm text-muted">В папке нет поддерживаемых аудиофайлов</p>;
-  } else {
+  } else if (!collapsed) {
+    // Свёрнутая панель: список не рендерим (display:none ломает Virtuoso), состояние сохранено в сторе.
     body = <Tree />;
   }
+
+  // Плашка ошибки поверх существующей библиотеки или после сбоя диалога (LIB-06).
+  const bannerError = status !== "error" && error !== null;
 
   return (
     <CollapsiblePanel title="Библиотека" side="right" collapsed={collapsed} onToggle={toggle} headerActions={headerActions}>
@@ -150,12 +177,30 @@ export function LibraryPanel() {
             {root}
           </div>
         )}
-        {scanning && tree !== null && (
+        {!rootAvailable && (
+          <div role="alert" className="flex shrink-0 flex-col gap-2 border-b border-border bg-panel-2 px-3 py-2 text-xs">
+            <p className="text-text">Папка недоступна</p>
+            <div className="flex gap-2">
+              <button type="button" disabled={picking} onClick={() => run(rescan())} className={PRIMARY_BTN_SM}>
+                Повторить
+              </button>
+              <button type="button" disabled={picking} onClick={() => run(chooseRoot())} className={PRIMARY_BTN_SM}>
+                Выбрать другую папку
+              </button>
+            </div>
+          </div>
+        )}
+        {bannerError && (
+          <p role="alert" className="shrink-0 border-b border-border bg-panel-2 px-3 py-1.5 text-xs text-text">
+            {error}
+          </p>
+        )}
+        {scanning && hasLibrary && (
           <p role="status" className="shrink-0 px-3 py-1 text-xs text-muted">
             Сканирование…
           </p>
         )}
-        <div className="min-h-0 flex-1">{body}</div>
+        <div className={`min-h-0 flex-1 ${rootAvailable ? "" : "opacity-50"}`}>{body}</div>
       </div>
     </CollapsiblePanel>
   );

@@ -133,7 +133,7 @@ export type LibraryScan = LibraryScan_Serialize | LibraryScan_Deserialize;
 
 /**  Результат `scan_library`. */
 export type LibraryScan_Deserialize = {
-	/**  Номер сканирования, растёт с каждым вызовом `scan_library`. */
+	/**  Номер сканирования, выданный UI (D-18). */
 	scanId: number,
 	/**  Корень в нормализованном виде (D-17). */
 	root: string,
@@ -143,7 +143,7 @@ export type LibraryScan_Deserialize = {
 
 /**  Результат `scan_library`. */
 export type LibraryScan_Serialize = {
-	/**  Номер сканирования, растёт с каждым вызовом `scan_library`. */
+	/**  Номер сканирования, выданный UI (D-18). */
 	scanId: number,
 	/**  Корень в нормализованном виде (D-17). */
 	root: string,

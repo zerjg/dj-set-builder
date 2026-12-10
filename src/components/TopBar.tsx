@@ -86,10 +86,10 @@ function SetNameEditor() {
 
 export function TopBar() {
   const sections = useSetStore((s) => s.sections);
-  const tracks = useTracksStore((s) => s.tracks);
   // TODO этап 3: player store / player_set_volume
   const [volume, setVolume] = useState(0.9);
-  const total = setTotalDuration(sections, tracks);
+  // Селектор возвращает число: пачки тегов, не меняющие сумму, не перерисовывают TopBar.
+  const total = useTracksStore((s) => setTotalDuration(sections, s.tracks));
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-6 border-b border-border bg-panel px-3">

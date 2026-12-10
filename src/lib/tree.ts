@@ -34,3 +34,28 @@ export function flattenTree(tree: FolderNode, expanded: ReadonlySet<string>): Ro
   walk(tree, 0);
   return rows;
 }
+
+/** Все `TrackId` файлов дерева. */
+export function collectFileIds(tree: FolderNode): Set<TrackId> {
+  const ids = new Set<TrackId>();
+  const walk = (node: FolderNode) => {
+    for (const id of node.files) ids.add(id);
+    for (const f of node.folders) walk(f);
+  };
+  walk(tree);
+  return ids;
+}
+
+/** Оставляет в `expanded` только пути папок, существующих в дереве; без изменений возвращает тот же массив. */
+export function pruneExpanded(expanded: readonly string[], tree: FolderNode): string[] {
+  const paths = new Set<string>();
+  const walk = (node: FolderNode) => {
+    for (const f of node.folders) {
+      paths.add(f.path);
+      walk(f);
+    }
+  };
+  walk(tree);
+  const kept = expanded.filter((p) => paths.has(p));
+  return kept.length === expanded.length ? (expanded as string[]) : kept;
+}

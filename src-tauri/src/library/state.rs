@@ -1,4 +1,5 @@
-//! Управляемое состояние библиотеки: счётчик `scan_id`, отмена, слежение, пул тегов.
+//! Управляемое состояние библиотеки: последний принятый `scan_id` (D-18), отмена фоновых
+//! задач, пул тегов, флаг открытого диалога.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -6,17 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rayon::ThreadPool;
 
 use super::meta::build_pool;
-use super::watch::Watcher;
+use crate::model::{AppError, AppErrorCode};
 
 struct Inner {
-    scan_id: u32,
+    /// Последний принятый `scan_id` (0 — ещё ничего не принято).
+    accepted: u32,
+    /// Флаг отмены текущих загрузки тегов и слежения.
     cancel: Arc<AtomicBool>,
-    watcher: Option<Watcher>,
 }
 
 pub struct LibraryState {
     inner: Mutex<Inner>,
     pool: Option<Arc<ThreadPool>>,
+    dialog_open: AtomicBool,
 }
 
 impl Default for LibraryState {
@@ -25,15 +28,32 @@ impl Default for LibraryState {
     }
 }
 
+fn superseded(scan_id: u32, accepted: u32) -> AppError {
+    AppError::new(
+        AppErrorCode::Superseded,
+        format!("Запрос {scan_id} устарел: уже принят {accepted}"),
+    )
+}
+
+/// Сбрасывает флаг открытого диалога при выходе из области видимости (в том числе если
+/// колбэк диалога так и не вызван).
+pub struct DialogGuard<'a>(&'a AtomicBool);
+
+impl Drop for DialogGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl LibraryState {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
-                scan_id: 0,
+                accepted: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
-                watcher: None,
             }),
             pool: build_pool(),
+            dialog_open: AtomicBool::new(false),
         }
     }
 
@@ -45,26 +65,36 @@ impl LibraryState {
         self.pool.clone()
     }
 
-    /// Начинает новое сканирование: отменяет предыдущие загрузку тегов и слежение,
-    /// возвращает новый `scan_id` и флаг отмены.
-    pub fn begin(&self) -> (u32, Arc<AtomicBool>) {
-        let mut g = self.lock();
-        g.cancel.store(true, Ordering::Relaxed);
-        g.watcher = None;
-        g.scan_id = g.scan_id.wrapping_add(1).max(1);
-        g.cancel = Arc::new(AtomicBool::new(false));
-        (g.scan_id, Arc::clone(&g.cancel))
-    }
-
-    pub fn is_current(&self, scan_id: u32) -> bool {
-        self.lock().scan_id == scan_id
-    }
-
-    pub fn set_watcher(&self, scan_id: u32, watcher: Watcher) {
-        let mut g = self.lock();
-        if g.scan_id == scan_id {
-            g.watcher = Some(watcher);
+    /// Быстрая проверка до всего остального: `scan_id` должен быть больше последнего принятого.
+    pub fn check_fresh(&self, scan_id: u32) -> Result<(), AppError> {
+        let accepted = self.lock().accepted;
+        if scan_id <= accepted {
+            return Err(superseded(scan_id, accepted));
         }
+        Ok(())
+    }
+
+    /// Принимает `scan_id` (проверка повторяется под локом): отменяет предыдущие загрузку
+    /// тегов и слежение, возвращает новый флаг отмены.
+    pub fn accept(&self, scan_id: u32) -> Result<Arc<AtomicBool>, AppError> {
+        let mut g = self.lock();
+        if scan_id <= g.accepted {
+            return Err(superseded(scan_id, g.accepted));
+        }
+        g.cancel.store(true, Ordering::Relaxed);
+        g.accepted = scan_id;
+        g.cancel = Arc::new(AtomicBool::new(false));
+        Ok(Arc::clone(&g.cancel))
+    }
+
+    /// `scan_id` всё ещё последний принятый (во время обхода мог прийти более новый).
+    pub fn is_current(&self, scan_id: u32) -> bool {
+        self.lock().accepted == scan_id
+    }
+
+    /// Помечает диалог выбора папки открытым. `None`, если он уже открыт.
+    pub fn begin_dialog(&self) -> Option<DialogGuard<'_>> {
+        (!self.dialog_open.swap(true, Ordering::SeqCst)).then_some(DialogGuard(&self.dialog_open))
     }
 }
 
@@ -73,13 +103,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn begin_cancels_previous() {
+    fn accept_cancels_previous() {
         let s = LibraryState::new();
-        let (a, ca) = s.begin();
-        let (b, cb) = s.begin();
-        assert!(b > a);
+        let ca = s.accept(1).unwrap();
+        let cb = s.accept(2).unwrap();
         assert!(ca.load(Ordering::Relaxed));
         assert!(!cb.load(Ordering::Relaxed));
-        assert!(s.is_current(b) && !s.is_current(a));
+        assert!(s.is_current(2) && !s.is_current(1));
+    }
+
+    #[test]
+    fn stale_and_equal_ids_are_superseded() {
+        let s = LibraryState::new();
+        assert_eq!(s.check_fresh(0).unwrap_err().code, AppErrorCode::Superseded);
+        let c5 = s.accept(5).unwrap();
+        for id in [5, 4, 1] {
+            assert_eq!(
+                s.check_fresh(id).unwrap_err().code,
+                AppErrorCode::Superseded
+            );
+            assert_eq!(s.accept(id).unwrap_err().code, AppErrorCode::Superseded);
+        }
+        // Отклонённый запрос ничего не отменяет.
+        assert!(!c5.load(Ordering::Relaxed));
+        assert!(s.is_current(5));
+        assert!(s.check_fresh(6).is_ok());
+    }
+
+    #[test]
+    fn accept_rechecks_under_lock() {
+        // Между check_fresh и accept мог прийти более новый запрос.
+        let s = LibraryState::new();
+        assert!(s.check_fresh(3).is_ok());
+        s.accept(4).unwrap();
+        assert_eq!(s.accept(3).unwrap_err().code, AppErrorCode::Superseded);
+        assert!(s.is_current(4));
+    }
+
+    #[test]
+    fn dialog_guard_is_exclusive_and_resets() {
+        let s = LibraryState::new();
+        let g = s.begin_dialog().expect("первый вход");
+        assert!(s.begin_dialog().is_none());
+        drop(g);
+        assert!(s.begin_dialog().is_some());
     }
 }

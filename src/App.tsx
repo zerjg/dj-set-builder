@@ -6,7 +6,12 @@ import { TopBar } from "@/components/TopBar";
 import { useLibraryStore } from "@/store/library";
 
 export default function App() {
-  useEffect(() => useLibraryStore.getState().init(), []);
+  useEffect(() => {
+    const { ready, dispose } = useLibraryStore.getState().init();
+    // Отказ подписки уже записан в стор (плашка/экран ошибки библиотеки).
+    ready.catch(() => undefined);
+    return dispose;
+  }, []);
   return (
     <div className="flex h-full flex-col overflow-hidden bg-bg text-text">
       <TopBar />

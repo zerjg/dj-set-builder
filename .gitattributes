@@ -12,6 +12,7 @@
 *.aiff binary
 *.mp3 binary
 *.m4a binary
+*.aac binary
 *.ogg binary
 *.dmg binary
 *.zip binary

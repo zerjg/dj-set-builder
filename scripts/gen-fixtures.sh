@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 # Генерирует маленькую тестовую библиотеку в fixtures/library (этап 2, LIB-02/LIB-04).
 # Только синтетические синусы, моно, низкая частота дискретизации. Идемпотентно: папка пересоздаётся.
-# Требуется ffmpeg с libmp3lame и libvorbis.
+# Требуется ffmpeg с libmp3lame и libvorbis. Файлы детерминированные (bitexact): повторный запуск
+# даёт те же байты, в git нет лишних изменений.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/fixtures/library"
 
 command -v ffmpeg >/dev/null || { echo "ffmpeg не найден" >&2; exit 1; }
+
+# Нужные кодировщики: без них ffmpeg падает посреди генерации с невнятной ошибкой.
+ENCODERS="$(ffmpeg -hide_banner -encoders 2>/dev/null)"
+for enc in libmp3lame libvorbis aac alac flac pcm_s16le pcm_s16be; do
+  if ! grep -qE "^ [A-Z.]+ ${enc}( |$)" <<<"$ENCODERS"; then
+    echo "В ffmpeg нет кодировщика $enc (нужны libmp3lame и libvorbis: brew install ffmpeg)" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -19,7 +29,7 @@ gen() {
   mkdir -p "$(dirname "$OUT/$file")"
   ffmpeg -nostdin -loglevel error -y \
     -f lavfi -i "sine=frequency=${freq}:duration=${dur}:sample_rate=11025" \
-    -ac 1 "$@" "$OUT/$file"
+    -ac 1 -fflags +bitexact -flags:a +bitexact "$@" "$OUT/$file"
 }
 
 MP3=(-c:a libmp3lame -b:a 16k -write_xing 0 -id3v2_version 3)

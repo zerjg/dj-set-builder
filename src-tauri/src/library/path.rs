@@ -4,17 +4,26 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Приводит путь к виду `TrackId` (D-17): абсолютный, без `.` и `..`, без завершающего
-/// разделителя, с нативными разделителями. На Windows — без `\\?\` (`\\?\UNC\` → `\\`),
-/// буква диска заглавная. Unicode-форма не меняется, символические ссылки не разрешаются.
+/// разделителя, с нативными разделителями. На Windows `\\?\C:\…` → `C:\…`, `\\?\UNC\srv\share\…` →
+/// `\\srv\share\…`, буква диска заглавная; прочие verbatim-пути (`\\?\Volume{GUID}\…`) и
+/// `\\.\…` остаются как есть. Unicode-форма не меняется, символические ссылки не разрешаются.
 pub fn normalize_path(path: &Path) -> PathBuf {
-    let absolute: PathBuf = if path.is_absolute() || path.has_root() {
-        path.to_path_buf()
-    } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(path),
-            Err(_) => path.to_path_buf(),
-        }
+    // `std::path::absolute` не обращается к ФС и на Windows корректно разбирает `\foo` (текущий
+    // диск) и `C:foo` (текущая папка диска C). Лексическая нормализация идёт после неё.
+    let absolute: PathBuf = match std::path::absolute(path) {
+        Ok(p) => p,
+        Err(_) => match std::env::current_dir() {
+            Ok(cwd) if !path.has_root() => cwd.join(path),
+            _ => path.to_path_buf(),
+        },
     };
+
+    // Verbatim (кроме диска и UNC) и `\\.\` не нормализуются: там `.`/`..` — обычные имена.
+    if let Some(Component::Prefix(p)) = absolute.components().next() {
+        if is_opaque_prefix(p.kind()) {
+            return absolute;
+        }
+    }
 
     let mut out = PathBuf::new();
     // Сколько обычных компонентов лежит выше корня/префикса (чтобы `..` не вышел за корень).
@@ -49,7 +58,13 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-/// Префикс в «пользовательском» виде: без `\\?\`, диск заглавный, UNC как `\\server\share`.
+/// Префиксы, которые оставляем без изменений.
+fn is_opaque_prefix(prefix: Prefix<'_>) -> bool {
+    matches!(prefix, Prefix::Verbatim(_) | Prefix::DeviceNS(_))
+}
+
+/// Префикс в «пользовательском» виде: `\\?\C:` → `C:`, `\\?\UNC\srv\share` → `\\srv\share`,
+/// диск заглавный. Остальные verbatim-префиксы сохраняются с `\\?\`.
 fn prefix_to_os(prefix: Prefix<'_>) -> OsString {
     match prefix {
         Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
@@ -63,7 +78,11 @@ fn prefix_to_os(prefix: Prefix<'_>) -> OsString {
             s.push(share);
             s
         }
-        Prefix::Verbatim(name) => name.to_os_string(),
+        Prefix::Verbatim(name) => {
+            let mut s = OsString::from(r"\\?\");
+            s.push(name);
+            s
+        }
         Prefix::DeviceNS(name) => {
             let mut s = OsString::from(r"\\.\");
             s.push(name);
@@ -97,6 +116,11 @@ mod tests {
             prefix_to_os(Prefix::VerbatimUNC("srv".as_ref(), "share".as_ref())),
             r"\\srv\share"
         );
+        assert_eq!(
+            prefix_to_os(Prefix::Verbatim("Volume{1234}".as_ref())),
+            r"\\?\Volume{1234}"
+        );
+        assert_eq!(prefix_to_os(Prefix::DeviceNS("COM1".as_ref())), r"\\.\COM1");
     }
 
     #[test]
@@ -168,6 +192,30 @@ mod tests {
         fn unc() {
             assert_eq!(n(r"\\?\UNC\srv\share\Music"), r"\\srv\share\Music");
             assert_eq!(n(r"\\srv\share\a\..\b"), r"\\srv\share\b");
+        }
+
+        #[test]
+        fn verbatim_volume_and_device_are_kept() {
+            assert_eq!(
+                n(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Music\Set"),
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Music\Set"
+            );
+            assert_eq!(n(r"\\.\COM1"), r"\\.\COM1");
+        }
+
+        #[test]
+        fn rooted_without_drive_and_drive_relative() {
+            // `\foo` — на текущем диске, `C:foo` — относительно текущей папки диска C.
+            let cwd = std::env::current_dir().unwrap();
+            let cwd_s = cwd.to_str().unwrap();
+            let drive = cwd_s[..2].to_ascii_uppercase();
+            let drive = drive.as_str();
+            let r = n(r"\foo\bar");
+            assert!(r.starts_with(drive) && r.ends_with(r"\foo\bar"), "{r}");
+            let d = n(&format!("{drive}rel\\x"));
+            assert!(d.starts_with(drive), "{d}");
+            assert!(d.ends_with(r"rel\x"), "{d}");
+            assert!(Path::new(&d).is_absolute());
         }
 
         #[test]

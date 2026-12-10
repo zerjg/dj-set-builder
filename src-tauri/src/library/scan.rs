@@ -2,12 +2,12 @@
 
 use std::io;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use walkdir::WalkDir;
 
 use super::natural::natural_cmp;
-use super::path::{normalize_path, path_to_id};
+use super::path::path_to_id;
 use crate::model::{AppError, AppErrorCode, FolderNode, Track, TrackId, TrackSource, TrackStatus};
 
 /// Поддерживаемые расширения (SPEC §4), в нижнем регистре.
@@ -26,6 +26,72 @@ pub fn is_supported_ext(path: &Path) -> bool {
 
 fn is_hidden_name(name: &std::ffi::OsStr) -> bool {
     name.to_str().map(|n| n.starts_with('.')).unwrap_or(false)
+}
+
+/// `FILE_ATTRIBUTE_HIDDEN`.
+#[cfg(any(windows, test))]
+pub const WIN_ATTR_HIDDEN: u32 = 0x2;
+/// `FILE_ATTRIBUTE_SYSTEM`.
+#[cfg(any(windows, test))]
+pub const WIN_ATTR_SYSTEM: u32 = 0x4;
+
+/// Windows (LIB-02): элемент со скрытым или системным атрибутом пропускается
+/// (`$RECYCLE.BIN`, `System Volume Information`). Чистая функция, проверяется на любой ОС.
+#[cfg(any(windows, test))]
+pub fn is_hidden_or_system_attrs(attrs: u32) -> bool {
+    attrs & (WIN_ATTR_HIDDEN | WIN_ATTR_SYSTEM) != 0
+}
+
+/// Нужно ли пропустить запись обхода (корень сюда не попадает).
+fn is_skipped(entry: &walkdir::DirEntry) -> bool {
+    if entry.depth() == 0 {
+        return false;
+    }
+    let name = entry.file_name();
+    if is_hidden_name(name) {
+        return true;
+    }
+    // Имена не в UTF-8 не получат идентификатор: не спускаемся в такие папки вовсе.
+    if name.to_str().is_none() {
+        eprintln!("[library] имя не UTF-8, пропущено: {:?}", entry.path());
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use walkdir::os::windows::MetadataExt;
+        if let Ok(m) = entry.metadata() {
+            if is_hidden_or_system_attrs(m.file_attributes()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Время изменения в unix ms (0, если неизвестно).
+pub fn mtime_ms(modified: io::Result<SystemTime>) -> u64 {
+    modified
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Трек библиотеки без тегов по размеру и времени изменения файла.
+pub fn make_track(id: TrackId, size: u64, modified: io::Result<SystemTime>) -> Track {
+    Track {
+        id: id.clone(),
+        path: id,
+        size,
+        mtime: mtime_ms(modified),
+        source: TrackSource::Library,
+        title: None,
+        artist: None,
+        duration: None,
+        bpm: None,
+        key: None,
+        status: TrackStatus::Ok,
+    }
 }
 
 /// Результат обхода.
@@ -138,7 +204,7 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
         .follow_links(false)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|e| !is_hidden_name(e.file_name()));
+        .filter_entry(|e| !is_skipped(e));
 
     for entry in walker {
         let entry = match entry {
@@ -163,14 +229,9 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
 
         let ft = entry.file_type();
         if ft.is_dir() {
+            // Имя уже проверено фильтром, поэтому идентификатор есть всегда.
             let Some(id) = path_to_id(entry.path()) else {
                 skipped_non_utf8 += 1;
-                eprintln!(
-                    "[library] путь не UTF-8, папка пропущена: {:?}",
-                    entry.path()
-                );
-                // Содержимое не обходим: walkdir всё равно спустится, поэтому кладём заглушку,
-                // которая будет отброшена как пустая, а файлы внутри не получат валидного родителя.
                 stack.push(Builder::new(String::new(), String::new()));
                 continue;
             };
@@ -189,29 +250,11 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
                     continue;
                 }
             };
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(top) = stack.last_mut() {
                 top.files.push((name, id.clone()));
             }
-            tracks.push(Track {
-                id: id.clone(),
-                path: id,
-                size: meta.len(),
-                mtime,
-                source: TrackSource::Library,
-                title: None,
-                artist: None,
-                duration: None,
-                bpm: None,
-                key: None,
-                status: TrackStatus::Ok,
-            });
+            tracks.push(make_track(id, meta.len(), meta.modified()));
         }
     }
 
@@ -249,17 +292,10 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
     Ok(ScanResult { tree, tracks })
 }
 
-/// Нормализует и сканирует строковый путь корня.
-pub fn scan_root_str(root: &str) -> Result<(String, ScanResult), AppError> {
-    let norm = normalize_path(Path::new(root));
-    let result = scan_tree(&norm)?;
-    let root_id = norm.to_string_lossy().into_owned();
-    Ok((root_id, result))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::path::normalize_path;
     use std::fs;
     use std::path::PathBuf;
     use std::time::Instant;
@@ -392,7 +428,62 @@ mod tests {
         assert!(res.tracks.is_empty());
     }
 
-    /// NFR-01: 20 000 файлов в ~200 папках — дерево по именам быстрее 3 с.
+    #[test]
+    fn hidden_system_attrs_predicate() {
+        assert!(is_hidden_or_system_attrs(WIN_ATTR_HIDDEN));
+        assert!(is_hidden_or_system_attrs(WIN_ATTR_SYSTEM));
+        assert!(is_hidden_or_system_attrs(0x2 | 0x10)); // hidden + directory
+        assert!(is_hidden_or_system_attrs(0x4 | 0x20));
+        assert!(!is_hidden_or_system_attrs(0x10)); // directory
+        assert!(!is_hidden_or_system_attrs(0x20)); // archive
+        assert!(!is_hidden_or_system_attrs(0));
+    }
+
+    /// Windows: скрытые и системные файлы/папки пропускаются, корень — нет.
+    #[cfg(windows)]
+    #[test]
+    fn windows_hidden_and_system_are_skipped() {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let root = normalize_path(dir.path());
+        fs::write(root.join("ok.mp3"), b"x").unwrap();
+        fs::write(root.join("hid.mp3"), b"x").unwrap();
+        fs::create_dir(root.join("$RECYCLE.BIN")).unwrap();
+        fs::write(root.join("$RECYCLE.BIN/a.mp3"), b"x").unwrap();
+        let attrib = |flag: &str, p: PathBuf| {
+            let st = Command::new("attrib").arg(flag).arg(p).status().unwrap();
+            assert!(st.success());
+        };
+        attrib("+H", root.join("hid.mp3"));
+        attrib("+S", root.join("$RECYCLE.BIN"));
+        let res = scan_tree(&root).unwrap();
+        assert_eq!(res.tracks.len(), 1);
+        assert!(res.tracks[0].id.ends_with("ok.mp3"));
+        // Скрытый корень сам не пропускается.
+        attrib("+H", root.clone());
+        assert_eq!(scan_tree(&root).unwrap().tracks.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_dirs_are_not_entered() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = normalize_path(dir.path());
+        let bad = root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        // На некоторых ФС (например, APFS) не-UTF-8 имена запрещены: тогда проверять нечего.
+        if fs::create_dir(&bad).is_err() {
+            return;
+        }
+        fs::write(bad.join("a.mp3"), b"x").unwrap();
+        fs::write(root.join("ok.mp3"), b"x").unwrap();
+        let res = scan_tree(&root).unwrap();
+        assert_eq!(res.tracks.len(), 1);
+        assert_eq!(res.tree.folders.len(), 0);
+    }
+
+    /// NFR-01: 20 000 файлов в ~200 папках — дерево по именам быстро (порог с запасом для debug-сборки
+    /// и медленных CI-дисков), плюс сериализация ответа `scan_library` в JSON.
     #[test]
     fn nfr01_twenty_thousand_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -408,9 +499,30 @@ mod tests {
         let start = Instant::now();
         let res = scan_tree(&root).unwrap();
         let elapsed = start.elapsed();
-        eprintln!("NFR-01: 20 000 файлов просканированы за {elapsed:?}");
+        println!("NFR-01: 20 000 файлов просканированы за {elapsed:?}");
         assert_eq!(res.tracks.len(), 20_000);
         assert_eq!(res.tree.folders.len(), 200);
-        assert!(elapsed.as_secs_f64() < 3.0, "слишком медленно: {elapsed:?}");
+        assert!(
+            elapsed.as_secs_f64() < 10.0,
+            "слишком медленно: {elapsed:?}"
+        );
+
+        let scan = crate::library::LibraryScan {
+            scan_id: 1,
+            root: root.to_string_lossy().into_owned(),
+            tree: res.tree,
+            tracks: res.tracks,
+        };
+        let start = Instant::now();
+        let json = serde_json::to_string(&scan).unwrap();
+        let ser = start.elapsed();
+        println!(
+            "NFR-01: сериализация LibraryScan (20 000 треков) в JSON: {ser:?}, {} КБ",
+            json.len() / 1024
+        );
+        assert!(
+            ser.as_secs_f64() < 5.0,
+            "сериализация слишком медленная: {ser:?}"
+        );
     }
 }

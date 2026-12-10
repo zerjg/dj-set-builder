@@ -2,9 +2,15 @@
 //!
 //! Своя реализация (около 50 строк) вместо крейта: нужен Unicode-регистр, корректный порядок
 //! «ё» в кириллице и детерминированный итог при равенстве; готовые крейты этого не дают без обвязки.
+//!
+//! Сравнение идёт по NFC-представлению: имена с macOS (HFS+) приходят в NFD («й» = «и» + U+0306),
+//! и без нормализации «й»/«ё» сортировались бы как «и»/«е» с лишним символом. Сами имена и
+//! идентификаторы не меняются.
 
 use std::cmp::Ordering;
 use std::iter::Peekable;
+
+use unicode_normalization::UnicodeNormalization;
 
 /// Ключ символа для сравнения: нижний регистр; «ё» ставится между «е» и «ж».
 fn key(c: char) -> u32 {
@@ -16,7 +22,7 @@ fn key(c: char) -> u32 {
 }
 
 fn lower_chars(s: &str) -> Peekable<impl Iterator<Item = char> + '_> {
-    s.chars().flat_map(char::to_lowercase).peekable()
+    s.nfc().flat_map(char::to_lowercase).peekable()
 }
 
 fn take_digits<I: Iterator<Item = char>>(it: &mut Peekable<I>) -> String {
@@ -106,6 +112,38 @@ mod tests {
         assert_eq!(natural_cmp("A", "a"), Ordering::Less);
         assert_eq!(natural_cmp("a01", "a1"), Ordering::Less);
         assert_eq!(natural_cmp("x", "x"), Ordering::Equal);
+    }
+
+    #[test]
+    fn nfd_sorts_like_nfc() {
+        // NFD: «й» = и + U+0306, «ё» = е + U+0308.
+        let nfd_y = "\u{0438}\u{0306}";
+        let nfd_yo = "\u{0435}\u{0308}";
+        // Порядок как у NFC: «ий» < «к», «ё» между «е» и «ж», «й» после «и» и до «к».
+        let mut nfd = [nfd_y, "я", "ж", nfd_yo, "е", "к", "и"];
+        let mut nfc = ["й", "я", "ж", "ё", "е", "к", "и"];
+        nfd.sort_by(|a, b| natural_cmp(a, b));
+        nfc.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(nfc, ["е", "ё", "ж", "и", "й", "к", "я"]);
+        let nfd_as_nfc: Vec<String> = nfd.iter().map(|s| s.nfc().collect()).collect();
+        assert_eq!(nfd_as_nfc, nfc);
+        // Внутри имени: «й» (NFD) между «и» и «к».
+        let name = format!("Трек {nfd_y}");
+        assert_eq!(natural_cmp(&name, "Трек к"), Ordering::Less);
+        assert_eq!(natural_cmp(&name, "Трек и"), Ordering::Greater);
+    }
+
+    #[test]
+    fn nfd_equal_to_nfc_is_stable_by_original() {
+        // Эквивалентные строки: ничья решается исходными строками, порядок детерминирован.
+        let nfd = "\u{0438}\u{0306}";
+        assert_eq!(natural_cmp(nfd, "й"), nfd.cmp("й"));
+        assert_eq!(natural_cmp("й", nfd), "й".cmp(nfd));
+        let mut v = vec!["й", nfd, "й", nfd];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        let mut w = vec![nfd, "й", nfd, "й"];
+        w.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, w);
     }
 
     #[test]

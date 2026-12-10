@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,7 +41,20 @@ const renderPanel = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useLibraryStore.setState({ root: null, scanId: null, tree: null, status: "idle", error: null, expandedFolders: [] });
+  useLibraryStore.setState({
+    root: null,
+    scanId: null,
+    tree: null,
+    status: "idle",
+    error: null,
+    rootAvailable: true,
+    picking: false,
+    lastScanId: 0,
+    pendingScanId: null,
+    pendingChanged: null,
+    listState: null,
+    expandedFolders: [],
+  });
   useTracksStore.setState({ tracks: {} });
   useUiStore.setState({ libraryPanelCollapsed: false });
 });
@@ -55,7 +68,7 @@ describe("LibraryPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Выбрать папку с музыкой" }));
     const folder = await screen.findByRole("button", { name: /Альбом/ });
     expect(pick).toHaveBeenCalled();
-    expect(scanFn).toHaveBeenCalledWith("/Музыка");
+    expect(scanFn).toHaveBeenCalledWith("/Музыка", 1);
     expect(screen.getByTitle("/Музыка")).toBeInTheDocument(); // путь корня
     expect(folder).toHaveAttribute("aria-expanded", "false");
     expect(within(folder).getByText("1")).toBeInTheDocument();
@@ -89,8 +102,68 @@ describe("LibraryPanel", () => {
     useLibraryStore.setState({ root: "/m", status: "scanning" });
     renderPanel();
     expect(screen.getByText("Сканирование…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Сменить папку" })).toBeEnabled(); // picking = false
+  });
+
+  it("picking блокирует кнопки; без корня «Сменить папку» не показывается", () => {
+    useLibraryStore.setState({ picking: true });
+    const { unmount } = renderPanel();
+    expect(screen.queryByRole("button", { name: "Сменить папку" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Выбрать папку с музыкой" })).toBeDisabled();
+    unmount();
+    useLibraryStore.setState({ root: "/Музыка", tree, status: "scanning" });
+    renderPanel();
     expect(screen.getByRole("button", { name: "Сменить папку" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Пересканировать" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Сканирование…"); // плашка поверх дерева
+    expect(screen.getByRole("button", { name: /Альбом/ })).toHaveAttribute("aria-level", "1");
+  });
+
+  it("корень недоступен: плашка, приглушённое дерево; событие true снимает", async () => {
+    useLibraryStore.getState().applyScan(okScan);
+    renderPanel();
+    act(() => {
+      useLibraryStore.getState().applyChanged({ scanId: 1, rootAvailable: false, tree, added: [], removed: [] });
+    });
+    expect(screen.getByText("Папка недоступна")).toBeInTheDocument();
+    const folder = screen.getByRole("button", { name: /Альбом/ });
+    expect(folder.closest(".opacity-50")).not.toBeNull();
+    await userEvent.click(folder); // клики по папкам работают
+    expect(screen.getByRole("button", { name: /Альбом/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Выбрать другую папку" })).toBeInTheDocument();
+    scanFn.mockResolvedValue({ ...okScan, scanId: 1 });
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(scanFn).toHaveBeenCalledWith("/Музыка", 1);
+    expect(screen.queryByText("Папка недоступна")).toBeNull(); // успешный rescan тоже снимает плашку
+    act(() => {
+      useLibraryStore.setState({ rootAvailable: false });
+      useLibraryStore.getState().applyChanged({ scanId: 1, rootAvailable: true, tree, added: [], removed: [] });
+    });
+    expect(screen.queryByText("Папка недоступна")).toBeNull();
+  });
+
+  it("ошибка смены папки: плашка над деревом, дерево остаётся", async () => {
+    useLibraryStore.getState().applyScan(okScan);
+    pick.mockResolvedValue("/bad");
+    scanFn.mockRejectedValue({ code: "notFound", message: "Папка не найдена" });
+    renderPanel();
+    await userEvent.click(screen.getByRole("button", { name: "Сменить папку" }));
+    expect(await screen.findByText("Папка не найдена")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Альбом/ })).toBeInTheDocument();
+  });
+
+  it("сворачивание: список размонтируется, при разворачивании состояние восстанавливается", () => {
+    useLibraryStore.getState().applyScan(okScan);
+    useLibraryStore.getState().toggleFolder("/Музыка/Альбом");
+    renderPanel();
+    expect(screen.getByText("Трек — Артист")).toBeInTheDocument();
+    expect(useLibraryStore.getState().listState).toBeNull();
+    act(() => useUiStore.getState().setLibraryPanelCollapsed(true));
+    expect(screen.queryByRole("button", { name: /Альбом/ })).toBeNull();
+    expect(useLibraryStore.getState().listState).not.toBeNull();
+    act(() => useUiStore.getState().setLibraryPanelCollapsed(false));
+    expect(screen.getByRole("button", { name: /Альбом/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Трек — Артист")).toBeInTheDocument();
   });
 
   it("пустая библиотека", () => {

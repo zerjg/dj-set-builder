@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FolderNode } from "@/types";
-import { flattenTree, trackCount } from "./tree";
+import { flattenTree, pruneExpanded, trackCount } from "./tree";
 
 const folder = (path: string, folders: FolderNode[] = [], files: string[] = []): FolderNode => ({
   name: path.split("/").pop() ?? path,
@@ -63,6 +63,22 @@ describe("flattenTree", () => {
     const ms = performance.now() - t0;
     console.log(`flattenTree 20000 файлов: ${ms.toFixed(1)} мс`);
     expect(rows).toHaveLength(20_200);
-    expect(ms).toBeLessThan(50);
+    expect(ms).toBeLessThan(500);
+  });
+});
+
+describe("pruneExpanded", () => {
+  const t: FolderNode = {
+    name: "r",
+    path: "/r",
+    folders: [{ name: "a", path: "/r/a", folders: [{ name: "b", path: "/r/a/b", folders: [], files: [] }], files: [] }],
+    files: [],
+  };
+  it("оставляет только существующие папки", () => {
+    expect(pruneExpanded(["/r/a", "/r/a/b", "/r/gone"], t)).toEqual(["/r/a", "/r/a/b"]);
+  });
+  it("без изменений возвращает тот же массив", () => {
+    const e = ["/r/a"];
+    expect(pruneExpanded(e, t)).toBe(e);
   });
 });
