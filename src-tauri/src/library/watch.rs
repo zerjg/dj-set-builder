@@ -29,7 +29,10 @@ use notify_debouncer_full::{
 };
 
 use super::path::path_to_id;
-use super::scan::{check_root, is_supported_ext, make_track, mtime_ms, scan_tree, sort_folders};
+use super::scan::{
+    check_root, is_supported_ext, make_track, mtime_ms, prune_tree, scan_tree_raw, sort_folders,
+    ScanResult,
+};
 use crate::model::{AppError, AppErrorCode, FolderNode, Track, TrackId};
 
 /// `NoCache` — без `FileIdMap`: тот обходит дерево с `follow_links(true)` (второй обход, возможные
@@ -112,23 +115,26 @@ pub fn restart_delay(streak: u32, min: Duration, max: Duration) -> Duration {
 #[derive(Debug, Default)]
 pub struct RestartBackoff {
     streak: u32,
-    last: Option<Instant>,
+    /// Момент регистрации последней ошибки и назначенная после неё задержка.
+    last: Option<(Instant, Duration)>,
 }
 
 impl RestartBackoff {
-    /// Регистрирует перезапуск в момент `now`, возвращает задержку до него. Ошибки, идущие
-    /// серией (предыдущий перезапуск был не позже `restart_max` назад), растят задержку.
+    /// Регистрирует перезапуск в момент `now`, возвращает задержку до него. Серия сбрасывается,
+    /// только если после запланированного перезапуска (`last + last_delay`) прошло не меньше
+    /// `restart_max` без ошибок; при постоянной ошибке задержка держится на потолке.
     pub fn next(&mut self, now: Instant, timing: &Timing) -> Duration {
-        let in_series = self
-            .last
-            .is_some_and(|l| now.saturating_duration_since(l) < timing.restart_max);
+        let in_series = self.last.is_some_and(|(at, delay)| {
+            now.saturating_duration_since(at + delay) < timing.restart_max
+        });
         self.streak = if in_series {
             self.streak.saturating_add(1)
         } else {
             1
         };
-        self.last = Some(now);
-        restart_delay(self.streak, timing.restart_min, timing.restart_max)
+        let delay = restart_delay(self.streak, timing.restart_min, timing.restart_max);
+        self.last = Some((now, delay));
+        delay
     }
 }
 
@@ -246,36 +252,65 @@ fn merge_unreadable(
 
 /// Полный пересчёт дерева против известного состояния.
 ///
-/// Ошибки чтения подпапок (`ScanResult::unreadable`): выбран вариант «сохранить прежнее», а не
-/// «повторить позже». Постоянная проблема (нет прав на одну подпапку) иначе блокировала бы все
-/// обновления библиотеки навсегда. Поэтому треки из непрочитанных папок остаются в `known` и в
-/// дереве (поддеревья берутся из `prev_tree`), `removed` по ним не формируется; новые файлы в
-/// таких папках появятся, когда чтение снова заработает.
+/// Ошибки чтения: выбран вариант «сохранить прежнее», а не «повторить позже». Постоянная
+/// проблема (нет прав на одну папку или файл) иначе блокировала бы все обновления библиотеки
+/// навсегда. Нечитаемой считается только папка, которую не удалось прочитать
+/// (`ScanResult::unreadable`): её треки остаются в `known` и в дереве (поддерево берётся из
+/// `prev_tree`), `removed` по ним не формируется. Ошибка метаданных файла
+/// (`ScanResult::unreadable_files`) касается только файла: известный сохраняет прежнюю запись,
+/// неизвестный пропускается.
 pub fn rescan(
     root: &Path,
     known: &Known,
     prev_tree: &FolderNode,
 ) -> Result<(Diff, Known), AppError> {
-    let mut res = scan_tree(root)?;
+    let res = scan_tree_raw(root)?;
     // Корень мог исчезнуть посреди обхода: ошибки вложенных элементов обход пропускает,
     // и тогда результат выглядел бы как «все треки удалены».
     check_root(root)?;
-    if res.unreadable.is_empty() {
-        return Ok(diff(known, res.tree, res.tracks));
+    Ok(apply_scan(res, known, prev_tree))
+}
+
+/// Чистая часть [`rescan`]: сводит результат обхода с известным состоянием. Инвариант: каждый
+/// id в `Diff::tree` есть в `known` либо в `Diff::added`.
+pub fn apply_scan(res: ScanResult, known: &Known, prev_tree: &FolderNode) -> (Diff, Known) {
+    let ScanResult {
+        tree,
+        mut tracks,
+        unreadable,
+        unreadable_files,
+    } = res;
+    if unreadable.is_empty() && unreadable_files.is_empty() {
+        return diff(known, tree, tracks);
     }
-    let unreadable = std::mem::take(&mut res.unreadable);
-    res.tracks.retain(|t| !under_any(&unreadable, &t.id));
-    let tree =
-        merge_unreadable(prev_tree, Some(res.tree), &unreadable).unwrap_or(prev_tree.clone());
-    let (mut d, mut now) = diff(known, tree.clone(), res.tracks);
+    tracks.retain(|t| !under_any(&unreadable, &t.id));
+    let bad_files: HashSet<TrackId> = unreadable_files.into_iter().collect();
+    let keep_files: HashSet<&TrackId> = bad_files
+        .iter()
+        .filter(|id| known.contains_key(*id))
+        .collect();
+    let drop_files: HashSet<TrackId> = bad_files
+        .iter()
+        .filter(|id| !known.contains_key(*id))
+        .cloned()
+        .collect();
+    // Узлы нечитаемых папок (в том числе частично прочитанные) и неизвестные нечитаемые файлы
+    // убираем; прежние поддеревья известных папок возвращает слияние.
+    let mut tree = prune_tree(tree, &unreadable, &drop_files);
+    if !unreadable.is_empty() {
+        tree = merge_unreadable(prev_tree, Some(tree), &unreadable)
+            .unwrap_or_else(|| prev_tree.clone());
+    }
+    let (mut d, mut now) = diff(known, tree.clone(), tracks);
     d.tree = tree;
     for (id, v) in known {
-        if under_any(&unreadable, id) {
+        if under_any(&unreadable, id) || keep_files.contains(id) {
             now.insert(id.clone(), *v);
         }
     }
-    d.removed.retain(|id| !under_any(&unreadable, id));
-    Ok((d, now))
+    d.removed
+        .retain(|id| !under_any(&unreadable, id) && !keep_files.contains(id));
+    (d, now)
 }
 
 /// Сигнал от наблюдателя, уже классифицированный.
@@ -297,12 +332,13 @@ pub fn is_windows_system_name(name: &str) -> bool {
         .any(|n| name.eq_ignore_ascii_case(n))
 }
 
-/// Windows: элемент со скрытым/системным атрибутом (если существует).
+/// Windows: элемент со скрытым/системным атрибутом (если существует). `symlink_metadata`: не
+/// переходим по ссылкам и не ходим на цель.
 #[cfg(windows)]
 fn has_hidden_attrs(path: &Path) -> bool {
     use super::scan::is_hidden_or_system_attrs;
     use std::os::windows::fs::MetadataExt;
-    std::fs::metadata(path).is_ok_and(|m| is_hidden_or_system_attrs(m.file_attributes()))
+    std::fs::symlink_metadata(path).is_ok_and(|m| is_hidden_or_system_attrs(m.file_attributes()))
 }
 
 #[cfg(not(windows))]
@@ -310,31 +346,63 @@ fn has_hidden_attrs(_path: &Path) -> bool {
     false
 }
 
+/// Кэш проверки атрибутов папок в пределах пачки событий: путь → скрыта ли.
+pub type HiddenCache = HashMap<PathBuf, bool>;
+
 /// Нужно ли реагировать на изменение пути: скрытые по правилам LIB-02 элементы внутри корня
 /// (имя на `.`; на Windows — атрибуты HIDDEN/SYSTEM у любого компонента под корнем, а также
 /// `$RECYCLE.BIN` и `System Volume Information`) и неподдерживаемые файлы игнорируются. Папки
 /// (и удалённые пути неизвестного типа) считаются значимыми.
+#[cfg(test)]
 pub fn is_relevant(root: &Path, path: &Path) -> bool {
+    is_relevant_with(
+        root,
+        path,
+        cfg!(windows),
+        &mut HiddenCache::new(),
+        &has_hidden_attrs,
+    )
+}
+
+/// [`is_relevant`] с кэшем папок и внедряемой проверкой атрибутов `hidden` (вызывается только
+/// при `check_attrs`). Атрибуты читаются у компонентов-папок; у самого файла поддерживаемого
+/// формата — нет (хватает проверки имени и папок выше).
+pub fn is_relevant_with(
+    root: &Path,
+    path: &Path,
+    check_attrs: bool,
+    cache: &mut HiddenCache,
+    hidden: &dyn Fn(&Path) -> bool,
+) -> bool {
     let under_root = path.strip_prefix(root).ok();
     let rel = under_root.unwrap_or(path);
+    let supported = is_supported_ext(path);
+    let comps: Vec<_> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect();
     let mut current = root.to_path_buf();
-    for c in rel.components() {
-        let Component::Normal(n) = c else {
-            continue;
-        };
+    for (i, n) in comps.iter().enumerate() {
         if let Some(s) = n.to_str() {
             if s.starts_with('.') || (cfg!(windows) && is_windows_system_name(s)) {
                 return false;
             }
         }
-        if cfg!(windows) && under_root.is_some() {
+        let is_last = i + 1 == comps.len();
+        if check_attrs && under_root.is_some() && !(is_last && supported) {
             current.push(n);
-            if has_hidden_attrs(&current) {
+            let h = *cache
+                .entry(current.clone())
+                .or_insert_with(|| hidden(&current));
+            if h {
                 return false;
             }
         }
     }
-    if is_supported_ext(path) {
+    if supported {
         return true;
     }
     !path.is_file()
@@ -370,6 +438,7 @@ pub fn classify(root: &Path, canon: Option<&Path>, res: &DebounceEventResult) ->
         }
     };
     let mut out = Vec::new();
+    let mut cache = HiddenCache::new();
     for ev in events {
         if ev.need_rescan() || ev.paths.is_empty() {
             out.push(Signal::Rescan);
@@ -384,7 +453,7 @@ pub fn classify(root: &Path, canon: Option<&Path>, res: &DebounceEventResult) ->
         );
         for raw in &ev.paths {
             let p = &normalize_event_path(root, canon, raw);
-            if !is_relevant(root, p) {
+            if !is_relevant_with(root, p, cfg!(windows), &mut cache, &has_hidden_attrs) {
                 continue;
             }
             if point {
@@ -578,7 +647,10 @@ impl<S: Sink> Supervisor<'_, S> {
         };
     }
 
-    fn try_restore(&mut self, tx: &Sender<Signal>) {
+    fn try_restore<F>(&mut self, tx: &Sender<Signal>, start: F)
+    where
+        F: FnOnce(&Path, Duration, Sender<Signal>) -> Result<Watcher, notify::Error>,
+    {
         let res = check_root(&self.root);
         match self.health.observe(res.as_ref().err()) {
             RootVerdict::Unavailable => {
@@ -589,7 +661,7 @@ impl<S: Sink> Supervisor<'_, S> {
                 return;
             }
             RootVerdict::Available => {
-                match start_watcher(&self.root, self.timing.debounce, tx.clone()) {
+                match start(&self.root, self.timing.debounce, tx.clone()) {
                     Ok(w) => {
                         self.watcher = Some(w);
                         self.mode = Mode::Watching;
@@ -597,7 +669,20 @@ impl<S: Sink> Supervisor<'_, S> {
                         self.pending = Some(Pending::immediate(Instant::now(), &self.timing));
                         return;
                     }
-                    Err(e) => eprintln!("[library] слежение не запущено: {e}"),
+                    Err(e) => {
+                        // Корень на месте, но слежение не стартовало: библиотеку всё равно
+                        // пересчитываем (и снимаем `rootAvailable: false`), а повторы старта
+                        // идут по backoff.
+                        eprintln!("[library] слежение не запущено: {e}");
+                        let now = Instant::now();
+                        let delay = self.backoff.next(now, &self.timing);
+                        self.mode = Mode::Unavailable {
+                            next_poll: now + delay,
+                        };
+                        self.process(Pending::immediate(now, &self.timing));
+                        self.pending = None;
+                        return;
+                    }
                 }
             }
             RootVerdict::Transient => {}
@@ -691,7 +776,7 @@ impl<S: Sink> Supervisor<'_, S> {
                 Mode::Unavailable { next_poll } => {
                     let now = Instant::now();
                     if now >= next_poll {
-                        self.try_restore(tx);
+                        self.try_restore(tx, start_watcher);
                         continue;
                     }
                     // События в этом режиме не нужны.
@@ -762,7 +847,7 @@ pub fn run(
         backoff: RestartBackoff::default(),
     };
     // Первая попытка запуска — сразу; при неудаче дальше работает опрос.
-    sup.try_restore(&tx);
+    sup.try_restore(&tx, start_watcher);
     sup.run(&tx, &rx);
 }
 
@@ -787,7 +872,7 @@ pub fn spawn(
 mod tests {
     use super::*;
     use crate::library::path::normalize_path;
-    use crate::library::scan::empty_tree;
+    use crate::library::scan::{empty_tree, scan_tree};
     use notify::event::{CreateKind, DataChange, Flag, RemoveKind, RenameMode};
     use notify::Event;
     use notify_debouncer_full::DebouncedEvent;
@@ -1066,6 +1151,32 @@ mod tests {
     }
 
     #[test]
+    fn restart_backoff_stays_at_ceiling_and_resets_after_calm() {
+        let t = Timing {
+            restart_min: Duration::from_secs(2),
+            restart_max: Duration::from_secs(30),
+            ..FAST
+        };
+        let secs = |s: u64| Duration::from_secs(s);
+        let mut b = RestartBackoff::default();
+        let mut now = Instant::now();
+        let mut got = Vec::new();
+        // Постоянная ошибка: каждая новая — сразу после запланированного перезапуска.
+        for _ in 0..9 {
+            let d = b.next(now, &t);
+            got.push(d);
+            now += d;
+        }
+        assert_eq!(got, [2, 4, 8, 16, 30, 30, 30, 30, 30].map(secs).to_vec());
+        // Спокойный период меньше restart_max после запланированного перезапуска — серия жива.
+        now += secs(29);
+        assert_eq!(b.next(now, &t), secs(30));
+        // Ровно restart_max спокойной работы — серия сбрасывается.
+        now += secs(30) + secs(30);
+        assert_eq!(b.next(now, &t), secs(2));
+    }
+
+    #[test]
     fn modified_check_is_atomic() {
         let dir = tempfile::tempdir().unwrap();
         let root = normalize_path(dir.path());
@@ -1127,6 +1238,232 @@ mod tests {
         let a2 = t2.folders.iter().find(|f| f.name == "A").unwrap();
         assert_eq!(a2.folders[0].name, "deep");
         assert!(a2.files.is_empty());
+    }
+
+    fn track_of(path: &Path, size: u64) -> Track {
+        make_track(
+            path_to_id(path).unwrap(),
+            size,
+            Ok(std::time::UNIX_EPOCH + Duration::from_secs(1)),
+        )
+    }
+
+    fn tree_ids(n: &FolderNode, out: &mut Vec<String>) {
+        out.extend(n.files.iter().cloned());
+        for f in &n.folders {
+            tree_ids(f, out);
+        }
+    }
+
+    fn assert_tree_invariant(d: &Diff, known: &Known) {
+        let mut ids = Vec::new();
+        tree_ids(&d.tree, &mut ids);
+        for id in ids {
+            assert!(
+                known.contains_key(&id) || d.added.iter().any(|t| t.id == id),
+                "в дереве id без трека: {id}"
+            );
+        }
+    }
+
+    fn node(root: &Path, rel: &str, files: &[&str], folders: Vec<FolderNode>) -> FolderNode {
+        let p = root.join(rel);
+        FolderNode {
+            name: rel.to_string(),
+            path: path_to_id(&p).unwrap(),
+            folders,
+            files: files
+                .iter()
+                .map(|f| path_to_id(&root.join(f)).unwrap())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn root_file_metadata_error_does_not_freeze_library() {
+        let root = Path::new("/lib");
+        let (a, bad, new) = (
+            root.join("a.mp3"),
+            root.join("bad.mp3"),
+            root.join("new.mp3"),
+        );
+        let known = Known::from([
+            (path_to_id(&a).unwrap(), (1, 1000)),
+            (path_to_id(&bad).unwrap(), (1, 1000)),
+        ]);
+        let prev = FolderNode {
+            name: "lib".into(),
+            path: "/lib".into(),
+            folders: vec![],
+            files: vec![path_to_id(&a).unwrap(), path_to_id(&bad).unwrap()],
+        };
+        let mut tree = prev.clone();
+        tree.files.push(path_to_id(&new).unwrap());
+        // bad.mp3 известен, new.mp3 нет; у обоих ошибка метаданных, в tracks их нет.
+        let res = ScanResult {
+            tree,
+            tracks: vec![track_of(&a, 1)],
+            unreadable: vec![],
+            unreadable_files: vec![path_to_id(&bad).unwrap(), path_to_id(&new).unwrap()],
+        };
+        let (d, now) = apply_scan(res, &known, &prev);
+        // Известный нечитаемый файл сохранён, неизвестный пропущен, библиотека не заморожена.
+        assert!(d.removed.is_empty());
+        assert!(d.added.is_empty());
+        assert!(now.contains_key(&path_to_id(&bad).unwrap()));
+        assert_eq!(d.tree.files, prev.files);
+        assert_tree_invariant(&d, &now);
+    }
+
+    #[test]
+    fn new_unreadable_dir_is_not_in_tree_and_known_one_is_kept() {
+        let root = Path::new("/lib");
+        let (a, new_in, old_in) = (
+            root.join("a.mp3"),
+            root.join("fresh/x.mp3"),
+            root.join("old/y.mp3"),
+        );
+        let known = Known::from([
+            (path_to_id(&a).unwrap(), (1, 1000)),
+            (path_to_id(&old_in).unwrap(), (1, 1000)),
+        ]);
+        let prev = FolderNode {
+            name: "lib".into(),
+            path: "/lib".into(),
+            folders: vec![node(root, "old", &["old/y.mp3"], vec![])],
+            files: vec![path_to_id(&a).unwrap()],
+        };
+        // Новая папка fresh прочитана частично (x.mp3 попал в дерево), old не прочитана совсем.
+        let mut tree = prev.clone();
+        tree.folders.clear();
+        tree.folders
+            .push(node(root, "fresh", &["fresh/x.mp3"], vec![]));
+        let res = ScanResult {
+            tree,
+            tracks: vec![track_of(&a, 1), track_of(&new_in, 1)],
+            unreadable: vec![root.join("fresh"), root.join("old")],
+            unreadable_files: vec![],
+        };
+        let (d, now) = apply_scan(res, &known, &prev);
+        let mut ids = Vec::new();
+        tree_ids(&d.tree, &mut ids);
+        assert!(!d.tree.folders.iter().any(|f| f.path.ends_with("fresh")));
+        assert!(d.tree.folders.iter().any(|f| f.path.ends_with("old")));
+        assert!(d.added.is_empty());
+        assert!(d.removed.is_empty());
+        assert!(now.contains_key(&path_to_id(&old_in).unwrap()));
+        assert_tree_invariant(&d, &now);
+    }
+
+    #[test]
+    fn hidden_check_is_cached_per_batch_and_skips_supported_files() {
+        use std::cell::Cell;
+        let root = Path::new("/lib");
+        let calls = Cell::new(0usize);
+        let hidden = |_: &Path| {
+            calls.set(calls.get() + 1);
+            false
+        };
+        let mut cache = HiddenCache::new();
+        for f in ["A/B/1.mp3", "A/B/2.mp3", "A/B/3.flac", "A/4.wav"] {
+            assert!(is_relevant_with(
+                root,
+                &root.join(f),
+                true,
+                &mut cache,
+                &hidden
+            ));
+        }
+        // Проверены только папки A и A/B, по одному разу; сами файлы не проверялись.
+        assert_eq!(calls.get(), 2);
+        // Скрытая папка отсекает всё под ней (результат тоже кэшируется).
+        let h = |p: &Path| p.ends_with("Hid");
+        assert!(!is_relevant_with(
+            root,
+            &root.join("Hid/x.mp3"),
+            true,
+            &mut cache,
+            &h
+        ));
+        assert!(!is_relevant_with(
+            root,
+            &root.join("Hid/y.mp3"),
+            true,
+            &mut cache,
+            &h
+        ));
+        // Без `check_attrs` проверка не вызывается.
+        let n = calls.get();
+        assert!(is_relevant_with(
+            root,
+            &root.join("Z/q.mp3"),
+            false,
+            &mut cache,
+            &hidden
+        ));
+        assert_eq!(calls.get(), n);
+    }
+
+    #[test]
+    fn failed_watcher_start_still_rescans_and_clears_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = normalize_path(dir.path());
+        fs::write(root.join("a.mp3"), b"x").unwrap();
+        let t = Timing {
+            restart_min: Duration::from_secs(5),
+            restart_max: Duration::from_secs(30),
+            ..FAST
+        };
+        let cancel = AtomicBool::new(false);
+        let (ctx, changes) = mpsc::channel();
+        let (mtx, _modified) = mpsc::channel();
+        let mut sink = ChanSink {
+            changes: ctx,
+            modified: mtx,
+        };
+        let mut sup = Supervisor {
+            root: root.clone(),
+            cancel: &cancel,
+            timing: t,
+            sink: &mut sink,
+            tree: empty_tree(&root),
+            known: Known::new(),
+            announced_unavailable: true,
+            watcher: None,
+            pending: None,
+            mode: Mode::Unavailable {
+                next_poll: Instant::now(),
+            },
+            health: RootHealth::default(),
+            backoff: RestartBackoff::default(),
+        };
+        let (tx, _rx) = mpsc::channel::<Signal>();
+        let fail = |_: &Path, _: Duration, _: Sender<Signal>| {
+            Err(notify::Error::generic("тест: старт не удался"))
+        };
+        let before = Instant::now();
+        sup.try_restore(&tx, fail);
+        let c = changes.try_recv().unwrap();
+        assert!(c.root_available);
+        assert_eq!(c.added.len(), 1);
+        assert!(!sup.announced_unavailable);
+        assert!(sup.watcher.is_none());
+        // Повтор старта отложен по backoff, а не по poll.
+        match sup.mode {
+            Mode::Unavailable { next_poll } => {
+                assert!(next_poll >= before + Duration::from_secs(5));
+            }
+            Mode::Watching => panic!("наблюдатель не должен считаться запущенным"),
+        }
+        // Повторная попытка: пересчёт ничего не меняет, повторных событий нет, задержка растёт.
+        sup.try_restore(&tx, fail);
+        assert!(changes.try_recv().is_err());
+        match sup.mode {
+            Mode::Unavailable { next_poll } => {
+                assert!(next_poll >= before + Duration::from_secs(10));
+            }
+            Mode::Watching => panic!("наблюдатель не должен считаться запущенным"),
+        }
     }
 
     #[cfg(unix)]

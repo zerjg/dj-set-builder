@@ -60,6 +60,7 @@ beforeEach(() => {
     status: "idle",
     error: null,
     rootAvailable: true,
+    errorWhileUnavailable: false,
     picking: false,
     lastScanId: 0,
     pendingScanId: null,
@@ -231,14 +232,39 @@ describe("library store", () => {
 });
 
 describe("ошибки и раскрытие", () => {
-  it("автовосстановление корня очищает ошибку, но не SUBSCRIBE_ERROR", () => {
+  it("обычное changed не снимает ошибку смены папки", () => {
     useLibraryStore.getState().applyScan(scan("/m", 1));
-    useLibraryStore.setState({ error: "Диалог упал", rootAvailable: false });
+    useLibraryStore.setState({ error: "Диалог упал" });
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m", ["/m/sub/a.mp3"])));
+    expect(useLibraryStore.getState().error).toBe("Диалог упал");
+  });
+
+  it("восстановление корня (false → true) снимает ошибку недоступности, но не SUBSCRIBE_ERROR и не ошибку диалога", async () => {
+    useLibraryStore.getState().applyScan(scan("/m", 1));
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m"), { rootAvailable: false }));
+    scanFn.mockRejectedValueOnce({ code: "io", message: "Диск отключён" });
+    await useLibraryStore.getState().rescan();
+    expect(useLibraryStore.getState().error).toBe("Диск отключён");
     useLibraryStore.getState().applyChanged(changed(1, tree("/m", ["/m/sub/a.mp3"])));
     expect(useLibraryStore.getState()).toMatchObject({ error: null, rootAvailable: true });
-    useLibraryStore.setState({ error: SUBSCRIBE_ERROR });
-    useLibraryStore.getState().applyChanged(changed(1, tree("/m", ["/m/sub/a.mp3"])));
+
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m"), { rootAvailable: false }));
+    useLibraryStore.setState({ error: SUBSCRIBE_ERROR, errorWhileUnavailable: true });
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m")));
     expect(useLibraryStore.getState().error).toBe(SUBSCRIBE_ERROR);
+
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m"), { rootAvailable: false }));
+    pick.mockRejectedValueOnce({ code: "io", message: "Диалог упал" });
+    await useLibraryStore.getState().chooseRoot();
+    useLibraryStore.getState().applyChanged(changed(1, tree("/m")));
+    expect(useLibraryStore.getState().error).toBe("Диалог упал");
+  });
+
+  it("dismissError скрывает плашку", () => {
+    useLibraryStore.getState().applyScan(scan("/m", 1));
+    useLibraryStore.setState({ error: "x" });
+    useLibraryStore.getState().dismissError();
+    expect(useLibraryStore.getState().error).toBeNull();
   });
 
   it("applyScan и changed обрезают раскрытие по дереву; при root === null заданное раскрытие живёт до скана", () => {
@@ -330,11 +356,16 @@ describe("D-18: scanId и ранние события", () => {
     });
   });
 
-  it("superseded без библиотеки: status idle, без ошибки", async () => {
+  it("superseded без библиотеки: status idle, SCAN_START_ERROR", async () => {
     useLibraryStore.setState({ root: "/m" });
     scanFn.mockRejectedValueOnce({ code: "superseded", message: "Запрос устарел" });
     await useLibraryStore.getState().rescan();
-    expect(useLibraryStore.getState()).toMatchObject({ status: "idle", error: null, picking: false, pendingScanId: null });
+    expect(useLibraryStore.getState()).toMatchObject({
+      status: "idle",
+      error: SCAN_START_ERROR,
+      picking: false,
+      pendingScanId: null,
+    });
   });
 
   it("несколько отложенных changed применяются по порядку", async () => {

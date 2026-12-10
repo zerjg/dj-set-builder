@@ -102,6 +102,46 @@ pub struct ScanResult {
     /// Папки, содержимое которых не удалось прочитать (ошибка доступа, ввода-вывода). Исчезнувшие
     /// во время обхода (`NotFound`) сюда не входят. Если путь ошибки неизвестен, здесь корень.
     pub unreadable: Vec<std::path::PathBuf>,
+    /// Файлы, у которых не удалось прочитать метаданные (кроме исчезнувших). Только у
+    /// [`scan_tree_raw`] они остаются в `tree` (без записи в `tracks`); [`scan_tree`] их убирает.
+    pub unreadable_files: Vec<TrackId>,
+}
+
+/// Убирает из дерева узлы папок `drop_dirs` и файлы `drop_files`; папки, оставшиеся пустыми,
+/// удаляются. Корень остаётся всегда.
+pub fn prune_tree(
+    mut node: FolderNode,
+    drop_dirs: &[std::path::PathBuf],
+    drop_files: &std::collections::HashSet<TrackId>,
+) -> FolderNode {
+    fn go(
+        node: FolderNode,
+        dirs: &[std::path::PathBuf],
+        files: &std::collections::HashSet<TrackId>,
+    ) -> Option<FolderNode> {
+        if dirs.iter().any(|d| Path::new(&node.path) == d) {
+            return None;
+        }
+        let mut node = node;
+        node.files.retain(|id| !files.contains(id));
+        node.folders = node
+            .folders
+            .into_iter()
+            .filter_map(|f| go(f, dirs, files))
+            .collect();
+        if node.folders.is_empty() && node.files.is_empty() {
+            None
+        } else {
+            Some(node)
+        }
+    }
+    node.files.retain(|id| !drop_files.contains(id));
+    node.folders = node
+        .folders
+        .into_iter()
+        .filter_map(|f| go(f, drop_dirs, drop_files))
+        .collect();
+    node
 }
 
 pub fn io_error(err: &io::Error, root: &Path) -> AppError {
@@ -193,12 +233,25 @@ pub fn empty_tree(root: &Path) -> FolderNode {
 /// Обходит `root` (уже нормализованный) и строит дерево и треки без тегов.
 /// Ошибки отдельных вложенных элементов не прерывают обход.
 pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
+    let mut res = scan_tree_raw(root)?;
+    if !res.unreadable_files.is_empty() {
+        let drop: std::collections::HashSet<TrackId> =
+            res.unreadable_files.iter().cloned().collect();
+        res.tree = prune_tree(res.tree, &[], &drop);
+    }
+    Ok(res)
+}
+
+/// Как [`scan_tree`], но файлы с ошибкой метаданных остаются в дереве (см.
+/// `ScanResult::unreadable_files`): вызывающий решает, сохранить прежнюю запись или убрать.
+pub fn scan_tree_raw(root: &Path) -> Result<ScanResult, AppError> {
     check_root(root)?;
 
     let mut tracks: Vec<Track> = Vec::new();
     let mut skipped_non_utf8 = 0usize;
     let mut skipped_errors = 0usize;
     let mut unreadable: Vec<std::path::PathBuf> = Vec::new();
+    let mut unreadable_files: Vec<TrackId> = Vec::new();
 
     let root_id = path_to_id(root).ok_or_else(|| {
         AppError::new(
@@ -265,14 +318,17 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
                 Err(err) => {
                     skipped_errors += 1;
                     eprintln!("[library] нет метаданных {id}: {err}");
+                    // Исчезнувший файл просто пропускаем. Иначе непрочитанным считается сам
+                    // файл (не папка): он остаётся в дереве, решение — за вызывающим.
                     if err
                         .io_error()
                         .is_none_or(|e| e.kind() != io::ErrorKind::NotFound)
                     {
-                        // Файл не прочитан: считаем нечитаемой его папку.
-                        if let Some(dir) = entry.path().parent() {
-                            unreadable.push(dir.to_path_buf());
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if let Some(top) = stack.last_mut() {
+                            top.files.push((name, id.clone()));
                         }
+                        unreadable_files.push(id);
                     }
                     continue;
                 }
@@ -320,6 +376,7 @@ pub fn scan_tree(root: &Path) -> Result<ScanResult, AppError> {
         tree,
         tracks,
         unreadable,
+        unreadable_files,
     })
 }
 

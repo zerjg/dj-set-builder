@@ -104,6 +104,7 @@ export function LibraryPanel() {
   const chooseRoot = useLibraryStore((s) => s.chooseRoot);
   const rescan = useLibraryStore((s) => s.rescan);
   const rootAvailable = useLibraryStore((s) => s.rootAvailable);
+  const dismissError = useLibraryStore((s) => s.dismissError);
   const picking = useLibraryStore((s) => s.picking);
 
   const scanning = status === "scanning";
@@ -165,7 +166,12 @@ export function LibraryPanel() {
     );
   } else if (!hasLibrary) {
     body = (
-      <div className="flex justify-center p-4">
+      <div className="flex flex-col items-center gap-3 p-4">
+        {error !== null && (
+          <p role="alert" className="text-center text-sm text-text">
+            {error}
+          </p>
+        )}
         <button type="button" disabled={picking} onClick={() => run(chooseRoot())} className={PRIMARY_BTN}>
           Выбрать папку с музыкой
         </button>
@@ -179,7 +185,8 @@ export function LibraryPanel() {
   }
 
   // Плашка ошибки поверх существующей библиотеки или после сбоя диалога (LIB-06).
-  const bannerError = status !== "error" && error !== null;
+  // Без библиотеки текст ошибки показан на экране выбора папки.
+  const bannerError = status !== "error" && error !== null && hasLibrary;
 
   return (
     <CollapsiblePanel title="Библиотека" side="right" collapsed={collapsed} onToggle={toggle} headerActions={headerActions}>
@@ -203,9 +210,21 @@ export function LibraryPanel() {
           </div>
         )}
         {bannerError && (
-          <p role="alert" className="shrink-0 border-b border-border bg-panel-2 px-3 py-1.5 text-xs text-text">
-            {error}
-          </p>
+          <div
+            role="alert"
+            className="flex shrink-0 items-start gap-2 border-b border-border bg-panel-2 px-3 py-1.5 text-xs text-text"
+          >
+            <p className="min-w-0 flex-1">{error}</p>
+            <button
+              type="button"
+              onClick={dismissError}
+              aria-label="Скрыть"
+              title="Скрыть"
+              className="shrink-0 cursor-pointer text-muted hover:text-text"
+            >
+              ×
+            </button>
+          </div>
         )}
         {scanning && hasLibrary && (
           <p role="status" className="shrink-0 px-3 py-1 text-xs text-muted">

@@ -4,7 +4,7 @@ import { VirtuosoMockContext } from "react-virtuoso";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { commands, events } from "@/ipc";
 import type { FolderNode, LibraryScan } from "@/ipc";
-import { SUBSCRIBE_ERROR, useLibraryStore } from "@/store/library";
+import { SCAN_START_ERROR, SUBSCRIBE_ERROR, useLibraryStore } from "@/store/library";
 import { makeTrack } from "@/test/factories";
 import { useTracksStore } from "@/store/tracks";
 import { useUiStore } from "@/store/ui";
@@ -148,6 +148,27 @@ describe("LibraryPanel", () => {
       useLibraryStore.getState().applyChanged({ scanId: 1, rootAvailable: true, tree, added: [], removed: [] });
     });
     expect(screen.queryByText("Папка недоступна")).toBeNull();
+  });
+
+  it("обычное changed не снимает плашку ошибки; «×» скрывает её", async () => {
+    useLibraryStore.getState().applyScan(okScan);
+    useLibraryStore.setState({ error: "Диалог упал" });
+    renderPanel();
+    act(() => {
+      useLibraryStore.getState().applyChanged({ scanId: 1, rootAvailable: true, tree, added: [], removed: [] });
+    });
+    expect(screen.getByText("Диалог упал")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Скрыть" }));
+    expect(screen.queryByText("Диалог упал")).toBeNull();
+  });
+
+  it("superseded без дерева: экран выбора папки с сообщением", async () => {
+    pick.mockResolvedValue("/Музыка");
+    scanFn.mockRejectedValue({ code: "superseded", message: "Запрос устарел" });
+    renderPanel();
+    await userEvent.click(screen.getByRole("button", { name: "Выбрать папку с музыкой" }));
+    expect(await screen.findByText(SCAN_START_ERROR)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Выбрать папку с музыкой" })).toBeInTheDocument();
   });
 
   it("ошибка смены папки: плашка над деревом, дерево остаётся", async () => {

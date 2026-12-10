@@ -28,6 +28,8 @@ export interface LibraryState {
   error: string | null;
   /** LIB-05: `false` — корень недоступен, дерево остаётся приглушённым. */
   rootAvailable: boolean;
+  /** Ошибка `error` возникла при недоступном корне (её снимает восстановление корня). */
+  errorWhileUnavailable: boolean;
   /** Открыт диалог выбора папки или идёт сканирование: повторный вход блокируется (LIB-06). */
   picking: boolean;
   /** D-18: последний выданный `scanId` (монотонный счётчик). */
@@ -47,6 +49,8 @@ export interface LibraryState {
   chooseRoot: () => Promise<void>;
   /** LIB-06: повторное сканирование текущего корня. */
   rescan: () => Promise<void>;
+  /** Скрыть плашку ошибки (при уже загруженной библиотеке или после сбоя диалога). */
+  dismissError: () => void;
   applyScan: (scan: LibraryScan) => void;
   applyMeta: (evt: LibraryMetaEvent) => void;
   applyChanged: (evt: LibraryChangedEvent) => void;
@@ -104,16 +108,17 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       tracks.flushTracks();
       tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, evt.added));
     }
-    set((s) => ({
-      tree: evt.tree,
-      rootAvailable: evt.rootAvailable,
-      ...(evt.rootAvailable
-        ? {
-            expandedFolders: pruneExpanded(s.expandedFolders, evt.tree),
-            error: s.error === SUBSCRIBE_ERROR ? s.error : null,
-          }
-        : {}),
-    }));
+    set((s) => {
+      // Ошибку снимает только восстановление корня (false → true) и только связанная с недоступностью.
+      const restored = evt.rootAvailable && !s.rootAvailable;
+      const clear = restored && s.errorWhileUnavailable && s.error !== SUBSCRIBE_ERROR;
+      return {
+        tree: evt.tree,
+        rootAvailable: evt.rootAvailable,
+        ...(evt.rootAvailable ? { expandedFolders: pruneExpanded(s.expandedFolders, evt.tree) } : {}),
+        ...(clear ? { error: null, errorWhileUnavailable: false } : {}),
+      };
+    });
     // При недоступном корне дерево — последнее известное: реестр не чистим.
     if (evt.rootAvailable && prune) pruneRegistry(evt.tree);
   };
@@ -132,6 +137,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         tree: scan.tree,
         status: "ready",
         error: null,
+        errorWhileUnavailable: false,
         rootAvailable: true,
         // LIB-07: смена корня сбрасывает раскрытие и снимок списка; при `root === null` (первый выбор,
         // восстановление сессии) заранее заданное раскрытие сохраняется, но обрезается по дереву.
@@ -144,13 +150,17 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
 
   /** Ошибка операции: без библиотеки — экран ошибки, с библиотекой — плашка поверх неё. */
   const fail = (e: unknown) => {
-    set((s) => ({ status: s.tree === null ? "error" : "ready", error: errorMessage(e) }));
+    set((s) => ({
+      status: s.tree === null ? "error" : "ready",
+      error: errorMessage(e),
+      errorWhileUnavailable: !s.rootAvailable,
+    }));
   };
 
   const runScan = async (root: string): Promise<void> => {
     const scanId = get().lastScanId + 1;
     // Корень, дерево и раскрытие не трогаем до ответа: при ошибке текущая библиотека остаётся.
-    set({ lastScanId: scanId, pendingScanId: scanId, pendingChanged: [], status: "scanning", error: null });
+    set({ lastScanId: scanId, pendingScanId: scanId, pendingChanged: [], status: "scanning", error: null, errorWhileUnavailable: false });
     let scan: LibraryScan;
     try {
       scan = await commands.scanLibrary(root, scanId);
@@ -163,7 +173,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         set((s) => ({
           status: s.tree === null ? "idle" : "ready",
           picking: false,
-          error: s.tree === null ? null : SCAN_START_ERROR,
+          error: SCAN_START_ERROR,
+          errorWhileUnavailable: false,
         }));
       } else {
         fail(e);
@@ -191,7 +202,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       // Каждое действие пользователя повторяет подписку, если прошлая не удалась.
       await (activeInit ?? get().init()).ready;
       // Подписка восстановлена: ошибка отказа подписки (без библиотеки) больше не актуальна.
-      set((s) => (s.error === SUBSCRIBE_ERROR ? { error: null, status: s.tree === null ? "idle" : s.status } : {}));
+      set((s) => (s.error === SUBSCRIBE_ERROR ? { error: null, errorWhileUnavailable: false, status: s.tree === null ? "idle" : s.status } : {}));
       await body();
     } catch (e) {
       // Отказ подписки уже записан в стор, остальное — в консоль.
@@ -208,6 +219,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     status: "idle",
     error: null,
     rootAvailable: true,
+    errorWhileUnavailable: false,
     picking: false,
     lastScanId: 0,
     pendingScanId: null,
@@ -217,6 +229,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     toggleFolder: (path) => set((s) => ({ expandedFolders: withExpanded(s.expandedFolders, path) })),
     setExpanded: (path, v) => set((s) => ({ expandedFolders: withExpanded(s.expandedFolders, path, v) })),
     setListState: (listState) => set({ listState }),
+    dismissError: () => set((s) => (s.status === "error" ? {} : { error: null, errorWhileUnavailable: false })),
     chooseRoot: () =>
       exclusive(async () => {
         let picked: string | null;
@@ -224,7 +237,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
           picked = await commands.pickLibraryRoot();
         } catch (e) {
           // Сбой самого диалога не ломает библиотеку: только плашка.
-          set({ error: errorMessage(e) });
+          set({ error: errorMessage(e), errorWhileUnavailable: false });
           return;
         }
         if (picked === null) return;
