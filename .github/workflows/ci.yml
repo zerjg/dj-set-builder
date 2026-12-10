@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      # Без конвертации LF -> CRLF на Windows: иначе rustfmt/golden-тесты/diff
+      # видят другие окончания строк. Шаг стоит ДО checkout.
+      - name: Disable autocrlf
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Frontend tests
+        run: npm test
+
+      # fmt и clippy не зависят от ОС — достаточно macOS.
+      - name: cargo fmt
+        if: runner.os == 'macOS'
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        if: runner.os == 'macOS'
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: src-tauri
+        run: cargo test
+
+      # Биндинги tauri-specta должны быть закоммичены актуальными.
+      # Только macOS (LF, один источник правды).
+      - name: Check bindings are up to date
+        if: runner.os == 'macOS'
+        run: |
+          npm run bindings
+          git diff --exit-code src/ipc/bindings.ts

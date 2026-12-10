@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: windows-latest
+            args: ''
+            rust_targets: ''
+    steps:
+      - name: Disable autocrlf
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build and upload to draft release
+        id: tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Бэклог: подпись (SPEC §11). Сейчас сборки неподписанные.
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: DJ Set Builder v__VERSION__
+          releaseBody: Неподписанные сборки. macOS - открыть через правый клик -> «Открыть»; Windows - SmartScreen -> «Подробнее» -> «Выполнить в любом случае».
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      # Portable zip: tauri-action его не делает, собираем из release-бинаря.
+      # Загружаем в тот же draft-релиз через REST API по releaseUploadUrl
+      # (выходное значение tauri-action): надёжно для draft-релизов, где
+      # `gh release upload <tag>` может не найти релиз без опубликованного тега.
+      - name: Build portable zip (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.tauri.outputs.appVersion }}
+          UPLOAD_URL: ${{ steps.tauri.outputs.releaseUploadUrl }}
+        run: |
+          set -euo pipefail
+          rel=src-tauri/target/release
+          exe="$rel/dj-set-builder.exe"
+          if [ ! -f "$exe" ]; then
+            # Запасной вариант: единственный .exe в корне target/release
+            # (build-скрипты лежат в build/ и deps/, не в корне).
+            mapfile -t found < <(find "$rel" -maxdepth 1 -name '*.exe' -type f)
+            if [ "${#found[@]}" -ne 1 ]; then
+              echo "Ожидался ровно один .exe в $rel, найдено: ${#found[@]}" >&2
+              printf '%s\n' "${found[@]}" >&2
+              exit 1
+            fi
+            exe="${found[0]}"
+          fi
+          name="DJ-Set-Builder_${APP_VERSION}_x64-portable"
+          stage="portable/$name"
+          mkdir -p "$stage"
+          cp "$exe" "$stage/"
+          printf '%s\r\n' \
+            'DJ Set Builder (portable)' \
+            '' \
+            'Сессия хранится в session.json рядом с .exe, если папка доступна для записи.' \
+            > "$stage/README-portable.txt"
+          (cd portable && powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '../$name.zip' -Force")
+          ls -l "$name.zip"
+          # releaseUploadUrl имеет вид .../assets{?name,label}
+          url="${UPLOAD_URL%\{*}?name=$name.zip"
+          curl --fail -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/zip" \
+            --data-binary "@$name.zip" "$url"
