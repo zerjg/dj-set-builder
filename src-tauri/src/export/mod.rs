@@ -1,4 +1,4 @@
-//! Экспорт M3U8 (EXP-01…07, EXP-10…12).
+//! Экспорт M3U и M3U8 (EXP-01…07, EXP-10…12).
 use crate::library::path::is_same_or_under;
 use crate::model::{AppError, AppErrorCode, ExportStructure, Section, Track, TrackId, TrackStatus};
 use serde::{Deserialize, Serialize};
@@ -12,12 +12,31 @@ use std::{
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    M3u,
+    #[default]
+    M3u8,
+}
+
+impl ExportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::M3u => "m3u",
+            Self::M3u8 => "m3u8",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
     pub directory: String,
     pub library_root: Option<String>,
     pub set_name: String,
+    #[serde(default)]
+    pub format: ExportFormat,
     pub structure: ExportStructure,
     pub sections: Vec<Section>,
     pub tracks: BTreeMap<TrackId, Track>,
@@ -127,6 +146,7 @@ fn export_with_tracks(
     dir: &Path,
     name: &str,
     structure: ExportStructure,
+    extension: &str,
     all: &[&Track],
     groups: &[SectionTracks<'_>],
     skipped: u32,
@@ -172,7 +192,7 @@ fn export_with_tracks(
     let mut playlists = Vec::new();
     if matches!(structure, ExportStructure::Full | ExportStructure::Both) {
         playlists.push((
-            "Весь сет.m3u8".to_owned(),
+            format!("Весь сет.{extension}"),
             render(all.iter().copied().zip(copies.iter().map(String::as_str))),
         ));
     }
@@ -181,7 +201,11 @@ fn export_with_tracks(
         let mut paths = copies.iter().map(String::as_str);
         for (index, section, group) in groups {
             playlists.push((
-                format!("{} {}.m3u8", index + 1, short_component(&section.name)),
+                format!(
+                    "{} {}.{extension}",
+                    index + 1,
+                    short_component(&section.name)
+                ),
                 render(group.iter().copied().zip(paths.by_ref())),
             ));
         }
@@ -288,12 +312,24 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
             groups.push((index, section, group));
         }
     }
+    let extension = req.format.extension();
     if req.with_tracks {
-        return export_with_tracks(&dir, &name, req.structure, &all, &groups, skipped);
+        return export_with_tracks(
+            &dir,
+            &name,
+            req.structure,
+            extension,
+            &all,
+            &groups,
+            skipped,
+        );
     }
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     if matches!(req.structure, ExportStructure::Full | ExportStructure::Both) {
-        files.push((dir.join(format!("{name}.m3u8")), render_original(&all)));
+        files.push((
+            dir.join(format!("{name}.{extension}")),
+            render_original(&all),
+        ));
     }
     if matches!(
         req.structure,
@@ -314,7 +350,11 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
         }
         for (index, section, group) in groups {
             files.push((
-                folder.join(format!("{} {}.m3u8", index + 1, clean_name(&section.name))),
+                folder.join(format!(
+                    "{} {}.{extension}",
+                    index + 1,
+                    clean_name(&section.name)
+                )),
                 render_original(&group),
             ));
         }
@@ -456,6 +496,7 @@ mod tests {
             directory: root.to_string_lossy().into(),
             library_root: None,
             set_name: "Сет".into(),
+            format: ExportFormat::M3u8,
             structure: ExportStructure::Both,
             sections: vec![section],
             tracks: BTreeMap::from([("a".into(), track)]),
@@ -492,10 +533,32 @@ mod tests {
     }
 
     #[test]
+    fn m3u_uses_the_same_utf8_content_and_its_own_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut req = fixture(temp.path());
+        export(req.clone(), None).unwrap();
+        req.format = ExportFormat::M3u;
+        let report = export(req, None).unwrap();
+        assert_eq!(report.written.len(), 2);
+        assert!(report.conflicts.is_empty());
+        for playlist in report.written {
+            let path = Path::new(&playlist);
+            assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("m3u"));
+            let contents = fs::read_to_string(path).unwrap();
+            assert!(contents.contains("Артист - Название"));
+            assert_eq!(
+                contents,
+                fs::read_to_string(path.with_extension("m3u8")).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn exports_movable_bundle_with_distinct_paths_for_repeated_entries() {
         let temp = tempfile::tempdir().unwrap();
         let mut req = fixture(temp.path());
         req.with_tracks = true;
+        req.format = ExportFormat::M3u;
         let original = temp.path().join("музыка.mp3");
         let other_dir = temp.path().join("ещё");
         fs::create_dir(&other_dir).unwrap();
@@ -537,6 +600,7 @@ mod tests {
         ];
         let expected_paths = [&paths[..], &paths[..3], &paths[3..]];
         for (playlist, expected) in report.written.iter().zip(expected_paths) {
+            assert!(playlist.ends_with(".m3u"));
             let content =
                 fs::read_to_string(moved.join(Path::new(playlist).file_name().unwrap())).unwrap();
             let entries: Vec<_> = content

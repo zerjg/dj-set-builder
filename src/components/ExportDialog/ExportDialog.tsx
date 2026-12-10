@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { commands } from "@/ipc";
-import type { ExportReport, ExportRequest, ExportStructure } from "@/ipc";
+import type { ExportFormat, ExportReport, ExportRequest, ExportStructure } from "@/ipc";
 import { errorMessage } from "@/lib/errors";
 import { useLibraryStore } from "@/store/library";
 import { useSetStore } from "@/store/set";
@@ -12,6 +12,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const structure = useSettingsStore((s) => s.exportStructure);
   const setStructure = useSettingsStore((s) => s.setExportStructure);
   const [directory, setDirectory] = useState<string | null>(null);
+  const [format, setFormat] = useState<ExportFormat>("m3u");
   const [withTracks, setWithTracks] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +43,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       const track = registry[trackId];
       return track ? [[trackId, track] as const] : [];
     })));
-    void run({ directory, libraryRoot: useLibraryStore.getState().root, setName, structure, sections, tracks, overwrite: false, withTracks });
+    void run({ directory, libraryRoot: useLibraryStore.getState().root, setName, format, structure, sections, tracks, overwrite: false, withTracks });
   };
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50">
@@ -66,10 +67,16 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           {withTracks && <p>Скопировано треков: {report.copiedTracks}.</p>}
           <ul className="my-3 max-h-40 overflow-auto text-sm">{report.written.map((p) => <li key={p} className="break-all">{p}</li>)}</ul>
           <p>Пропущено недоступных треков: {report.skipped}.</p>
-          <p className="mt-2 text-sm text-muted">Импортируйте файлы M3U8 в вашу DJ-программу.</p>
+          <p className="mt-2 text-sm text-muted">Откройте плейлисты в вашей DJ-программе.</p>
           <button type="button" onClick={onClose} className="mt-4 rounded border border-border px-3 py-1">Готово</button>
         </div> : <div className="space-y-4">
-          <p>Формат: M3U8</p>
+          <label className="block">
+            Формат
+            <select value={format} disabled={busy} onChange={(e) => setFormat(e.target.value as ExportFormat)} className="ml-3 rounded border border-border bg-panel-2 p-1">
+              <option value="m3u">M3U (.m3u)</option>
+              <option value="m3u8">M3U8 (.m3u8)</option>
+            </select>
+          </label>
           <label className="block">Структура <select aria-label="Структура" value={structure} onChange={(e) => setStructure(e.target.value as ExportStructure)} className="ml-3 rounded border border-border bg-panel-2 p-1"><option value="full">Весь сет</option><option value="sections">По секциям</option><option value="both">Оба варианта</option></select></label>
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={withTracks} disabled={busy} onChange={(e) => setWithTracks(e.target.checked)} />

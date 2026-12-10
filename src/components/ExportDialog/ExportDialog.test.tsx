@@ -9,12 +9,13 @@ afterEach(() => vi.restoreAllMocks());
 it("запрашивает подтверждение перед перезаписью и показывает отчёт", async () => {
   vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
   const exportSet = vi.spyOn(commands, "exportSet")
-    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u8"], skipped: 1, copiedTracks: 0 })
-    .mockResolvedValueOnce({ written: ["/export/Сет.m3u8"], conflicts: [], skipped: 1, copiedTracks: 0 });
+    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u"], skipped: 1, copiedTracks: 0 })
+    .mockResolvedValueOnce({ written: ["/export/Сет.m3u"], conflicts: [], skipped: 1, copiedTracks: 0 });
   render(<ExportDialog onClose={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
   await userEvent.click(screen.getByRole("button", { name: "Экспортировать" }));
   expect(await screen.findByText(/Перезаписать\?/)).toBeInTheDocument();
+  expect(exportSet.mock.calls[0]?.[0].format).toBe("m3u");
   expect(exportSet.mock.calls[0]?.[0].overwrite).toBe(false);
   await userEvent.click(screen.getByRole("button", { name: "Перезаписать" }));
   expect(await screen.findByText(/Пропущено недоступных треков: 1/)).toBeInTheDocument();
@@ -24,7 +25,7 @@ it("запрашивает подтверждение перед перезап�
 it("показывает ошибку перезаписи вместо старого отчёта", async () => {
   vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
   vi.spyOn(commands, "exportSet")
-    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u8"], skipped: 0, copiedTracks: 0 })
+    .mockResolvedValueOnce({ written: [], conflicts: ["/export/Сет.m3u"], skipped: 0, copiedTracks: 0 })
     .mockRejectedValueOnce(new Error("Ошибка записи"));
   render(<ExportDialog onClose={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
@@ -34,7 +35,7 @@ it("показывает ошибку перезаписи вместо стар
   expect(screen.queryByText(/Экспорт завершён/)).not.toBeInTheDocument();
 });
 
-it("передаёт флаг копирования и показывает количество копий", async () => {
+it("передаёт выбранный M3U8 и флаг копирования, показывает количество копий", async () => {
   vi.spyOn(commands, "pickExportDirectory").mockResolvedValue("/export");
   const exportSet = vi.spyOn(commands, "exportSet").mockResolvedValue({
     written: ["/export/Сет - test/Весь сет.m3u8"],
@@ -43,9 +44,11 @@ it("передаёт флаг копирования и показывает к�
     copiedTracks: 3,
   });
   render(<ExportDialog onClose={vi.fn()} />);
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Формат" }), "m3u8");
   await userEvent.click(screen.getByRole("checkbox", { name: /Копировать треки/ }));
   await userEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));
   await userEvent.click(screen.getByRole("button", { name: "Экспортировать" }));
   expect(exportSet.mock.calls[0]?.[0].withTracks).toBe(true);
+  expect(exportSet.mock.calls[0]?.[0].format).toBe("m3u8");
   expect(await screen.findByText("Скопировано треков: 3.")).toBeInTheDocument();
 });

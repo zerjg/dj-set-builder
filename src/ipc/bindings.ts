@@ -131,6 +131,8 @@ export type ExpandedPaths_Serialize = {
 	skipped: number,
 };
 
+export type ExportFormat = "m3u" | "m3u8";
+
 export type ExportReport = {
 	written: string[],
 	conflicts: string[],
@@ -144,6 +146,7 @@ export type ExportRequest_Deserialize = {
 	directory: string,
 	libraryRoot?: string | null,
 	setName: string,
+	format?: ExportFormat,
 	structure: ExportStructure,
 	sections: Section[],
 	tracks: { [key in string]: Track_Deserialize },
@@ -155,6 +158,7 @@ export type ExportRequest_Serialize = {
 	directory: string,
 	libraryRoot: string | null,
 	setName: string,
+	format: ExportFormat,
 	structure: ExportStructure,
 	sections: Section[],
 	tracks: { [key in string]: Track_Serialize },
