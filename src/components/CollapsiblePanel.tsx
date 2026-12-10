@@ -73,8 +73,10 @@ export function CollapsiblePanel({ title, side, collapsed, onToggle, children, h
           {side === "left" && toggleButton}
         </header>
       )}
-      {/* Не размонтируем: сохраняется состояние (позиция прокрутки дерева). `hidden` = display:none —
-          содержимое не видно, не фокусируется и скрыто от скринридеров. */}
+      {/* Содержимое не размонтируется: сохраняется обычное состояние React. `hidden` = display:none —
+          не видно, не фокусируется, скрыто от скринридеров. Виртуализированные списки внутри
+          display:none теряют размеры и позицию прокрутки, поэтому они сами не рендерятся при
+          `collapsed` и восстанавливают состояние при открытии (см. LibraryPanel). */}
       <div hidden={collapsed} className="min-h-0 flex-1 overflow-y-auto">
         {children}
       </div>

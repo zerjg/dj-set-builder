@@ -1,11 +1,24 @@
 mod app_info;
+pub mod library;
+pub mod model;
 mod window_guard;
 
+use tauri::webview::PageLoadEvent;
+use tauri::Manager;
 use tauri_plugin_window_state::StateFlags;
-use tauri_specta::{collect_commands, Builder};
+use tauri_specta::{collect_commands, collect_events, Builder};
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![app_info::app_info])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            app_info::app_info,
+            library::pick_library_root,
+            library::scan_library,
+        ])
+        .events(collect_events![
+            library::LibraryMetaEvent,
+            library::LibraryChangedEvent,
+        ])
 }
 
 /// Экспорт TS-биндингов. Только из каталога проекта (в debug-сборке и тестах),
@@ -43,6 +56,14 @@ pub fn run() {
         )
         // Понадобится команде `pick_library_root` на этапе 2 (SPEC §8.2).
         .plugin(tauri_plugin_dialog::init())
+        .manage(library::LibraryState::new())
+        // D-18: новая загрузка страницы главного окна (в том числе перезагрузка) — новая сессия UI.
+        // Останавливаем сканирование, теги, слежение и опрос, счётчик `scan_id` обнуляется.
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
+                webview.state::<library::LibraryState>().reset();
+            }
+        })
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;

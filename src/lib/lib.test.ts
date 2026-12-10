@@ -39,8 +39,12 @@ describe("pluralRu", () => {
   });
 });
 
-const track = (id: string, duration?: number): Track => ({
+const track = (id: string, duration: number | null = null): Track => ({
   id,
+  title: null,
+  artist: null,
+  bpm: null,
+  key: null,
   path: id,
   size: 0,
   mtime: 0,

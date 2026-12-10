@@ -3,10 +3,7 @@ import { ChevronDownIcon, GearIcon, PencilIcon, VolumeIcon } from "@/components/
 import { setTotalDuration } from "@/lib/duration";
 import { formatDuration } from "@/lib/format";
 import { useSetStore } from "@/store/set";
-import type { Track, TrackId } from "@/types";
-
-// TODO этап 2: треки из library store
-const NO_TRACKS: Record<TrackId, Track> = {};
+import { useTracksStore } from "@/store/tracks";
 
 // Одинаковая геометрия поля и кнопки названия: ширина не прыгает при входе в редактирование.
 const NAME_BOX = "box-border h-8 w-72 shrink-0 rounded border px-2 text-sm text-text outline-none";
@@ -91,7 +88,8 @@ export function TopBar() {
   const sections = useSetStore((s) => s.sections);
   // TODO этап 3: player store / player_set_volume
   const [volume, setVolume] = useState(0.9);
-  const total = setTotalDuration(sections, NO_TRACKS);
+  // Селектор возвращает число: пачки тегов, не меняющие сумму, не перерисовывают TopBar.
+  const total = useTracksStore((s) => setTotalDuration(sections, s.tracks));
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-6 border-b border-border bg-panel px-3">

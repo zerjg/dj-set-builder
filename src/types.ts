@@ -1,21 +1,10 @@
+// Track и FolderNode описаны в Rust (D-17) и приходят через @/ipc.
+export type { Track, FolderNode } from "@/ipc";
+
 export type TrackId = string; // нормализованный абсолютный путь
 export type EntryId = string; // uuid
 /** Идентификаторы секций (SPEC §7). */
 export type SectionId = "flowing" | "staccato" | "chaos" | "lyrical" | "stillness";
-
-export interface Track {
-  id: TrackId;
-  path: string; // абсолютный, нативный формат ОС
-  size: number; // байты
-  mtime: number; // unix ms
-  source: "library" | "external";
-  title?: string;
-  artist?: string;
-  duration?: number; // секунды
-  bpm?: number;
-  key?: string;
-  status: "ok" | "missing";
-}
 
 export interface Entry {
   entryId: EntryId;
@@ -28,13 +17,6 @@ export interface Section {
   color: string; // #RRGGBB
   collapsed: boolean;
   entries: Entry[];
-}
-
-export interface FolderNode {
-  name: string;
-  path: string;
-  folders: FolderNode[];
-  files: TrackId[];
 }
 
 export interface PlayerState {
