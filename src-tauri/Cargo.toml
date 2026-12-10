@@ -13,6 +13,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Звук (§4, этап 3): пики и плеер декодируют одной версией symphonia — той, что у rodio 0.23 (D-20).
+# Фичи — только форматы §4: mp3, wav/pcm, aiff, flac, m4a (isomp4: AAC и ALAC), aac, alac, ogg, vorbis.
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aiff", "flac", "isomp4", "aac", "alac", "ogg", "vorbis"] }
+# Воспроизведение rodio/cpal.
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-aiff", "symphonia-alac"] }
+cpal = "0.18"
 tauri = { version = "2.13", features = [] }
 tauri-plugin-window-state = "2"
 tauri-plugin-dialog = "2"
@@ -29,5 +35,53 @@ rayon = "1.12.0"
 tokio = { version = "1.54.1", features = ["sync"] }
 unicode-normalization = "0.1"
 
+# Приоритет потоков расчёта пиков (macOS: QoS utility; Windows: below normal). Обе библиотеки уже в дереве.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# Декодирование пиков в debug-сборке слишком медленное без оптимизаций. Cargo не поддерживает
+# маску в имени пакета, поэтому перечислены все крейты symphonia.
+[profile.dev.package.symphonia]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-metadata]
+opt-level = 3
+
+[profile.dev.package.symphonia-utils-xiph]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-alac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.dev.package.symphonia-format-isomp4]
+opt-level = 3
+
+[profile.dev.package.symphonia-format-ogg]
+opt-level = 3
+
+[profile.dev.package.symphonia-format-riff]
+opt-level = 3

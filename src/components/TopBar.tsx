@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, GearIcon, PencilIcon, VolumeIcon } from "@/components/icons";
+import { SettingsDialog } from "@/components/Settings/SettingsDialog";
 import { setTotalDuration } from "@/lib/duration";
 import { formatDuration } from "@/lib/format";
+import { usePlayerStore } from "@/store/player";
 import { useSetStore } from "@/store/set";
 import { useTracksStore } from "@/store/tracks";
 
@@ -86,8 +88,14 @@ function SetNameEditor() {
 
 export function TopBar() {
   const sections = useSetStore((s) => s.sections);
-  // TODO этап 3: player store / player_set_volume
-  const [volume, setVolume] = useState(0.9);
+  const volume = usePlayerStore((s) => s.volume);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const gearRef = useRef<HTMLButtonElement>(null);
+  const closeSettings = () => {
+    setSettingsOpen(false);
+    gearRef.current?.focus();
+  };
   // Селектор возвращает число: пачки тегов, не меняющие сумму, не перерисовывают TopBar.
   const total = useTracksStore((s) => setTotalDuration(sections, s.tracks));
 
@@ -121,14 +129,17 @@ export function TopBar() {
         <ChevronDownIcon className="h-3.5 w-3.5" />
       </button>
       <button
+        ref={gearRef}
         type="button"
-        disabled
-        title="Этап 6"
         aria-label="Настройки"
-        className="rounded border border-border bg-panel-2 px-2 py-1 text-sm text-muted opacity-60"
+        aria-haspopup="dialog"
+        title="Настройки"
+        onClick={() => setSettingsOpen(true)}
+        className="cursor-pointer rounded border border-border bg-panel-2 px-2 py-1 text-sm text-text hover:border-accent"
       >
         <GearIcon />
       </button>
+      {settingsOpen && <SettingsDialog onClose={closeSettings} />}
     </header>
   );
 }

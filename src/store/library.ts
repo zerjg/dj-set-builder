@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { commands, events } from "@/ipc";
 import type { LibraryChangedEvent, LibraryMetaEvent, LibraryScan } from "@/ipc";
 import type { ListSnapshot } from "@/lib/listSnapshot";
-import { collectFileIds, pruneExpanded } from "@/lib/tree";
+import { invalidate, requestBackground } from "@/lib/peaksService";
+import { collectFileIds, collectFileIdsInOrder, pruneExpanded } from "@/lib/tree";
 import { useTracksStore } from "@/store/tracks";
 import type { FolderNode, Track } from "@/types";
 
@@ -101,12 +102,17 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     useTracksStore.getState().pruneLibrary(collectFileIds(tree), () => false);
   };
 
+  /** LIB-04, NFR-02: фоновый расчёт пиков для всех треков дерева в порядке дерева. */
+  const requestPeaksFor = (tree: FolderNode) => requestBackground(collectFileIdsInOrder(tree));
+
   const applyChangedNow = (evt: LibraryChangedEvent, prune = true) => {
     const tracks = useTracksStore.getState();
     if (evt.rootAvailable) {
       // Сначала очередь (в т.ч. теги из `meta`), чтобы `added` не затёр уже загруженные теги.
       tracks.flushTracks();
-      tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, evt.added));
+      const fresh = newTracksFromScan(useTracksStore.getState().tracks, evt.added);
+      invalidate(fresh.map((t) => t.id));
+      tracks.upsertTracks(fresh);
     }
     set((s) => {
       // Ошибку снимает только восстановление корня (false → true) и только связанная с недоступностью.
@@ -120,14 +126,19 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       };
     });
     // При недоступном корне дерево — последнее известное: реестр не чистим.
-    if (evt.rootAvailable && prune) pruneRegistry(evt.tree);
+    if (evt.rootAvailable && prune) {
+      pruneRegistry(evt.tree);
+      if (evt.added.length > 0) requestPeaksFor(evt.tree);
+    }
   };
 
   /** Применяет ответ сканирования без чистки реестра (её делает вызывающий). */
   const applyScanNow = (scan: LibraryScan) => {
     const tracks = useTracksStore.getState();
     tracks.flushTracks();
-    tracks.upsertTracks(newTracksFromScan(useTracksStore.getState().tracks, scan.tracks));
+    const fresh = newTracksFromScan(useTracksStore.getState().tracks, scan.tracks);
+    invalidate(fresh.map((t) => t.id));
+    tracks.upsertTracks(fresh);
     tracks.flushTracks();
     set((s) => {
       const rootChanged = s.root !== null && s.root !== scan.root;
@@ -192,6 +203,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     }
     // Чистим реестр один раз, по дереву после всех отложенных событий.
     pruneRegistry(keepTree);
+    requestPeaksFor(keepTree);
   };
 
   /** Блокирует повторный вход, пока открыт диалог или идёт сканирование; ждёт подписок. */
@@ -252,10 +264,14 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     applyScan: (scan) => {
       applyScanNow(scan);
       pruneRegistry(scan.tree);
+      requestPeaksFor(scan.tree);
     },
     applyMeta: (evt) => {
       const { scanId, pendingScanId } = get();
       if (evt.scanId !== scanId && evt.scanId !== pendingScanId) return;
+      const known = useTracksStore.getState().tracks;
+      // Файл изменён на месте (size/mtime другие): пики и точная длительность устарели.
+      invalidate(evt.tracks.filter((t) => known[t.id] && (known[t.id]?.size !== t.size || known[t.id]?.mtime !== t.mtime)).map((t) => t.id));
       useTracksStore.getState().upsertTracks(evt.tracks);
     },
     applyChanged: (evt) => {

@@ -2,8 +2,11 @@ import { useEffect } from "react";
 import { LibraryPanel } from "@/components/LibraryPanel/LibraryPanel";
 import { PlaylistPanel } from "@/components/PlaylistPanel/PlaylistPanel";
 import { SetBoard } from "@/components/SetBoard/SetBoard";
+import { Toaster } from "@/components/Toaster";
 import { TopBar } from "@/components/TopBar";
+import * as peaksService from "@/lib/peaksService";
 import { useLibraryStore } from "@/store/library";
+import { usePlayerStore } from "@/store/player";
 
 export default function App() {
   useEffect(() => {
@@ -11,6 +14,17 @@ export default function App() {
     // Отказ подписки уже записан в стор (плашка/экран ошибки библиотеки).
     ready.catch(() => undefined);
     return dispose;
+  }, []);
+  useEffect(() => {
+    const player = usePlayerStore.getState().init();
+    const peaks = peaksService.init();
+    // Отказ подписки уже залогирован; плеер и дорожки остаются заглушками.
+    player.ready.catch(() => undefined);
+    peaks.ready.catch((e: unknown) => console.error("Не удалось подписаться на пики", e));
+    return () => {
+      player.dispose();
+      peaks.dispose();
+    };
   }, []);
   return (
     <div className="flex h-full flex-col overflow-hidden bg-bg text-text">
@@ -20,6 +34,7 @@ export default function App() {
         <SetBoard />
         <LibraryPanel />
       </div>
+      <Toaster />
     </div>
   );
 }

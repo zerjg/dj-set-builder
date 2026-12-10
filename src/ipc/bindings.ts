@@ -11,12 +11,27 @@ export const commands = {
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
 	pickLibraryRoot: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_library_root", undefined, options),
 	scanLibrary: (root: string, scanId: number, options?: InvokeOptions) => __TAURI_INVOKE<LibraryScan_Serialize>("scan_library", { root, scanId }, options),
+	requestPeaks: (ids: string[], priority: PeaksPriority, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_peaks", { ids, priority }, options),
+	getPeaks: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Peaks | null>("get_peaks", { id }, options),
+	clearPeaksCache: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_peaks_cache", undefined, options),
+	playerPlay: (id: string, position: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("player_play", { id, position }, options),
+	playerToggle: (options?: InvokeOptions) => __TAURI_INVOKE<null>("player_toggle", undefined, options),
+	playerSeek: (position: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("player_seek", { position }, options),
+	playerStop: (options?: InvokeOptions) => __TAURI_INVOKE<null>("player_stop", undefined, options),
+	playerSetVolume: (volume: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("player_set_volume", { volume }, options),
+	listAudioDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDevice[]>("list_audio_devices", undefined, options),
+	setAudioDevice: (name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_audio_device", { name }, options),
 };
 
 /** Events */
 export const events = {
 	libraryChanged: makeEvent<LibraryChangedEvent_Serialize, LibraryChangedEvent_Deserialize>("library:changed"),
 	libraryMeta: makeEvent<LibraryMetaEvent_Serialize, LibraryMetaEvent_Deserialize>("library:meta"),
+	peaksError: makeEvent<PeaksErrorEvent, PeaksErrorEvent>("peaks:error"),
+	peaksReady: makeEvent<Peaks, Peaks>("peaks:ready"),
+	playerDeviceLost: makeEvent<DeviceLostEvent, DeviceLostEvent>("player:device-lost"),
+	playerEnded: makeEvent<PlayerEndedEvent, PlayerEndedEvent>("player:ended"),
+	playerState: makeEvent<PlayerStateEvent_Serialize, PlayerStateEvent_Deserialize>("player:state"),
 };
 
 /** Built-in Tauri events */
@@ -80,6 +95,16 @@ export type AppErrorCode =
 export type AppInfo = {
 	version: string,
 	os: string,
+};
+
+export type AudioDevice = {
+	name: string,
+	isDefault: boolean,
+};
+
+export type DeviceLostEvent = {
+	/**  Имя пропавшего устройства. */
+	name: string,
 };
 
 /**  Узел дерева библиотеки (SPEC §7, LIB-02). */
@@ -149,6 +174,63 @@ export type LibraryScan_Serialize = {
 	root: string,
 	tree: FolderNode,
 	tracks: Track_Serialize[],
+};
+
+/**
+ *  Пики трека. `peaks` — `2 × PEAK_COLUMNS` значений `i8`, попарно `min, max` по столбцам
+ *  (§8.3, §9.2). `duration` — точная длительность из декодера, секунды.
+ */
+export type Peaks = {
+	id: string,
+	peaks: number[],
+	duration: number | null,
+};
+
+export type PeaksErrorEvent = {
+	id: string,
+	reason: PeaksErrorReason,
+};
+
+export type PeaksErrorReason = 
+/**  Файла нет на диске. */
+"notFound" | 
+/**  Формат не декодируется или файл повреждён. */
+"decode" | 
+/**  Облачный файл без локальной копии: не скачиваем (LIB-04). */
+"cloud" | 
+/**  Прочая ошибка ввода-вывода. */
+"io";
+
+export type PeaksPriority = "visible" | "background";
+
+export type PlayerEndedEvent = {
+	trackId: string,
+};
+
+export type PlayerStateEvent = PlayerStateEvent_Serialize | PlayerStateEvent_Deserialize;
+
+export type PlayerStateEvent_Deserialize = {
+	/**  Текущий трек; `None` — плеер пуст (после `player_stop` или при запуске, PLY-09). */
+	trackId?: string | null,
+	playing: boolean,
+	/**  Файл `track_id` открывается (облако, медленный носитель — PLY-10, D-22); звука ещё нет. */
+	loading: boolean,
+	/**  Позиция, секунды. */
+	position: number | null,
+	/**  Длительность текущего трека из декодера, если известна. */
+	duration?: number | null,
+};
+
+export type PlayerStateEvent_Serialize = {
+	/**  Текущий трек; `None` — плеер пуст (после `player_stop` или при запуске, PLY-09). */
+	trackId: string | null,
+	playing: boolean,
+	/**  Файл `track_id` открывается (облако, медленный носитель — PLY-10, D-22); звука ещё нет. */
+	loading: boolean,
+	/**  Позиция, секунды. */
+	position: number | null,
+	/**  Длительность текущего трека из декодера, если известна. */
+	duration: number | null,
 };
 
 /**  Трек (SPEC §7). Необязательные поля в TS — `T | null` (D-17). */

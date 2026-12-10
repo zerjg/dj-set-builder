@@ -1,8 +1,9 @@
 import { memo } from "react";
-import { CloseIcon, GripIcon } from "@/components/icons";
-import { WaveformPlaceholder } from "@/components/WaveformPlaceholder";
+import { CloseIcon, GripIcon, PauseIcon, PlayIcon } from "@/components/icons";
+import { Waveform } from "@/components/Waveform";
 import { formatDuration } from "@/lib/format";
 import { trackDisplayName } from "@/lib/trackDisplay";
+import { usePlayerStore } from "@/store/player";
 import type { Track, TrackId } from "@/types";
 
 /** Фиксированная высота строки (нужна виртуализации): 4 + 20 + 4 + 28 + 4. */
@@ -28,10 +29,15 @@ export interface TrackRowProps {
 function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }: TrackRowProps) {
   const name = trackDisplayName(track, id);
   const duration = track?.duration;
+  const isCurrent = usePlayerStore((s) => s.trackId === id);
+  const playing = usePlayerStore((s) => s.trackId === id && s.playing);
+  const loading = usePlayerStore((s) => s.trackId === id && s.loading);
+  const buttonLabel = loading ? "Отменить загрузку" : playing ? "Пауза" : "Играть";
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
   const isMissing = missing ?? track?.status === "missing";
   return (
     <div
-      className={`flex flex-col gap-1 px-2 py-1 ${isMissing ? "opacity-50" : ""}`}
+      className={`group flex flex-col gap-1 px-2 py-1 ${isMissing ? "opacity-50" : ""}`}
       style={{
         height: TRACK_ROW_HEIGHT,
         paddingLeft: 8 + indent,
@@ -41,6 +47,33 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
       <div className="flex h-5 items-center gap-2">
         {/* Этап 4: перетаскивание (TRK-06) */}
         <GripIcon className="h-4 w-4 shrink-0 cursor-grab text-muted" />
+        <button
+          type="button"
+          data-testid="play-button"
+          data-current={isCurrent}
+          data-loading={loading}
+          aria-busy={loading}
+          aria-label={`${buttonLabel}: ${name}`}
+          title={buttonLabel}
+          onClick={() => {
+            void togglePlay(id);
+          }}
+          className={`flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-text hover:bg-panel-2 focus-visible:opacity-100 ${
+            isCurrent ? "opacity-100" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+          }`}
+        >
+          {loading ? (
+            <span
+              data-testid="play-spinner"
+              aria-hidden="true"
+              className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-muted border-t-text"
+            />
+          ) : playing ? (
+            <PauseIcon className="h-3.5 w-3.5" />
+          ) : (
+            <PlayIcon className="h-3.5 w-3.5" />
+          )}
+        </button>
         <span className="min-w-0 flex-1 truncate text-sm" title={track?.path ?? id}>
           {name}
         </span>
@@ -59,7 +92,7 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing }:
           </button>
         )}
       </div>
-      <WaveformPlaceholder />
+      <Waveform id={id} duration={duration} progressColor={accentColor} label={name} inset={16 + indent + (accentColor ? 3 : 0)} />
     </div>
   );
 }

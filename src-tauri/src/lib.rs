@@ -1,4 +1,5 @@
 mod app_info;
+pub mod audio;
 pub mod library;
 pub mod model;
 mod window_guard;
@@ -14,10 +15,25 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             app_info::app_info,
             library::pick_library_root,
             library::scan_library,
+            audio::peaks::request_peaks,
+            audio::peaks::get_peaks,
+            audio::peaks::clear_peaks_cache,
+            audio::player::player_play,
+            audio::player::player_toggle,
+            audio::player::player_seek,
+            audio::player::player_stop,
+            audio::player::player_set_volume,
+            audio::player::list_audio_devices,
+            audio::player::set_audio_device,
         ])
         .events(collect_events![
             library::LibraryMetaEvent,
             library::LibraryChangedEvent,
+            audio::Peaks,
+            audio::PeaksErrorEvent,
+            audio::PlayerStateEvent,
+            audio::PlayerEndedEvent,
+            audio::DeviceLostEvent,
         ])
 }
 
@@ -58,15 +74,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(library::LibraryState::new())
         // D-18: новая загрузка страницы главного окна (в том числе перезагрузка) — новая сессия UI.
-        // Останавливаем сканирование, теги, слежение и опрос, счётчик `scan_id` обнуляется.
+        // Останавливаем сканирование, теги, слежение и опрос, счётчик `scan_id` обнуляется;
+        // плеер останавливается, устройство — системное, очереди пиков очищаются.
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started && webview.label() == "main" {
                 webview.state::<library::LibraryState>().reset();
+                audio::reset(webview.app_handle());
             }
         })
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
+            audio::init(app.handle());
             // Окно в конфиге скрыто; после восстановления состояния проверяем
             // положение относительно мониторов и показываем (UI-05).
             window_guard::ensure_main_visible(app);

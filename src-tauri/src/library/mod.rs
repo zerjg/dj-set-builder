@@ -32,7 +32,7 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 
-mod meta;
+pub(crate) mod meta;
 mod natural;
 mod path;
 mod scan;
