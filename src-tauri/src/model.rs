@@ -47,6 +47,7 @@ pub struct Track {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SectionId {
+    Welcome,
     Opening,
     WarmUp,
     BuildUp,
@@ -56,9 +57,10 @@ pub enum SectionId {
 }
 
 impl SectionId {
-    /// Секции по умолчанию в порядке SPEC §5.3: id, название, цвет.
+    /// Секции по умолчанию в порядке SPEC §5.3 (номер секции — индекс, с 0): id, название, цвет.
     /// Те же значения задаёт UI в `src/config/sections.ts`.
-    pub const DEFAULTS: [(SectionId, &'static str, &'static str); 6] = [
+    pub const DEFAULTS: [(SectionId, &'static str, &'static str); 7] = [
+        (SectionId::Welcome, "Welcome", "#D97BA6"),
         (SectionId::Opening, "Opening", "#2BB3A3"),
         (SectionId::WarmUp, "Warm-up", "#7CB342"),
         (SectionId::BuildUp, "Build-up", "#F28C28"),

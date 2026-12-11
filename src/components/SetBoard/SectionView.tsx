@@ -26,7 +26,7 @@ export function SectionView({ section, index, tracks, onToggle }: Props) {
         style={{ backgroundColor: `${color}26` }}
       >
         {collapsed ? <ChevronRightIcon className="h-4 w-4 shrink-0 text-muted" /> : <ChevronDownIcon className="h-4 w-4 shrink-0 text-muted" />}
-        <span className="shrink-0 font-semibold">{index + 1}</span>
+        <span className="shrink-0 font-semibold">{index}</span>
         <span className="min-w-0 truncate font-semibold" title={name}>
           {name}
         </span>

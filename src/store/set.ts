@@ -4,7 +4,7 @@ import { DEFAULT_SECTIONS } from "@/config/sections";
 import { defaultSetName, normalizeSetName } from "@/lib/setName";
 import type { Entry, Section, SectionId, TrackId } from "@/types";
 
-/** Пять секций по умолчанию (SET-01, §5.3). */
+/** Секции по умолчанию (SET-01, §5.3). */
 export function createDefaultSections(): Section[] {
   return DEFAULT_SECTIONS.map((d) => ({ ...d, collapsed: false, entries: [] }));
 }

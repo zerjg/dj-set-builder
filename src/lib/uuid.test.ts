@@ -10,7 +10,7 @@ describe("UUID v4", () => {
       usePlaylistStore.setState({ entries: [], highlighted: null });
       useSetStore.setState({ sections: createDefaultSections() });
       usePlaylistStore.getState().add(["трек"]);
-      useSetStore.getState().insertTracks("opening", ["трек"]);
+      useSetStore.getState().insertTracks("welcome", ["трек"]);
       const ids = [uuidV4(), usePlaylistStore.getState().entries[0]?.entryId, useSetStore.getState().sections[0]?.entries[0]?.entryId];
       expect(new Set(ids).size).toBe(3);
       for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);

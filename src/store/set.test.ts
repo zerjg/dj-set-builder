@@ -6,9 +6,10 @@ beforeEach(() => {
 });
 
 describe("set store", () => {
-  it("шесть секций в порядке §5.3", () => {
+  it("семь секций в порядке §5.3", () => {
     const s = useSetStore.getState().sections;
     expect(s.map((x) => [x.id, x.name, x.color])).toEqual([
+      ["welcome", "Welcome", "#D97BA6"],
       ["opening", "Opening", "#2BB3A3"],
       ["warmUp", "Warm-up", "#7CB342"],
       ["buildUp", "Build-up", "#F28C28"],
@@ -30,7 +31,7 @@ describe("set store", () => {
   it("setSectionCollapsed задаёт значение", () => {
     useSetStore.getState().setSectionCollapsed("peak", true);
     useSetStore.getState().setSectionCollapsed("peak", true);
-    expect(useSetStore.getState().sections[3]?.collapsed).toBe(true);
+    expect(useSetStore.getState().sections[4]?.collapsed).toBe(true);
   });
 
   it("setSetName: trim, пустое игнорируется", () => {

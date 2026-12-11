@@ -17,15 +17,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { commands } from "@/ipc";
 import { errorMessage } from "@/lib/errors";
 import { isEditableTarget } from "@/lib/keyboard";
-import { collectFileIdsInOrder, findFolder } from "@/lib/tree";
-import { useLibraryStore } from "@/store/library";
 import { usePlayerStore } from "@/store/player";
-import { usePlaylistStore } from "@/store/playlist";
-import { useSetStore } from "@/store/set";
 import { pushToast } from "@/store/toasts";
 import { useTracksStore } from "@/store/tracks";
-import type { SectionId, TrackId } from "@/types";
+import type { SectionId } from "@/types";
 import { createDropQueue, osDropPoint } from "./osDrop";
+import { performDrop, type DragData, type DropData } from "./performDrop";
 
 const smallestTarget: CollisionDetection = (args) => {
   const area = (id: string | number) => {
@@ -35,14 +32,7 @@ const smallestTarget: CollisionDetection = (args) => {
   return pointerWithin(args).sort((a, b) => area(a.id) - area(b.id));
 };
 
-export type DragData = {
-  kind: "library" | "playlist" | "set";
-  ids: TrackId[];
-  entryId?: string;
-  folderPath?: string;
-  label: string;
-};
-export type DropData = { kind: "playlist" | "section"; section?: SectionId; index?: number };
+export type { DragData, DropData } from "./performDrop";
 
 export function DragHandle({ data, children }: { data: DragData; children: ReactNode }) {
   const id = data.folderPath === undefined ? `${data.kind}:${data.entryId ?? data.ids[0]}` : `folder:${data.folderPath}`;
@@ -62,28 +52,6 @@ export function DropZone({ id, data, children, className = "" }: { id: string; d
       {children}
     </div>
   );
-}
-
-function performDrop(source: DragData, target: DropData) {
-  const { tree } = useLibraryStore.getState();
-  const folder = source.folderPath === undefined || tree === null ? undefined : findFolder(tree, source.folderPath);
-  const ids = folder === undefined ? source.ids : collectFileIdsInOrder(folder);
-  useTracksStore.getState().flushTracks();
-  if (target.kind === "playlist") {
-    const playlist = usePlaylistStore.getState();
-    if (source.kind === "library") playlist.add(ids, target.index);
-    if (source.kind === "playlist" && source.entryId) {
-      playlist.move(source.entryId, target.index ?? playlist.entries.length);
-    }
-    return;
-  }
-  if (target.section === undefined) return;
-  const set = useSetStore.getState();
-  if (source.kind === "set" && source.entryId) {
-    set.moveEntry(source.entryId, target.section, target.index);
-  } else {
-    set.insertTracks(target.section, ids, target.index);
-  }
 }
 
 function targetAt(x: number, y: number): DropData | null {

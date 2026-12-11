@@ -25,7 +25,7 @@ describe("сохранение сессии", () => {
     vi.useFakeTimers();
     const trackId = "/Музыка/трек.mp3";
     const session: NonNullable<SessionLoad["session"]> = {
-      version: 2,
+      version: 3,
       createdAt: "2026-12-10T18:00:00Z",
       setName: "Сет",
       libraryRoot: null,

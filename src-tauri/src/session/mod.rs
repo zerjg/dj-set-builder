@@ -132,8 +132,8 @@ pub(crate) fn validate_library_root(file: &Path, root: &Path) -> Result<(), AppE
 }
 
 /// Текущая версия формата `session.json` (SPEC §9.1, SES-06).
-pub(crate) const SESSION_VERSION: u32 = 2;
-const MIGRATED_V1_NOTICE: &str = "Сет теперь состоит из шести стадий (Opening … Grounding). Треки прежних секций 5Rhythms не перенесены; плейлист и библиотека сохранены.";
+pub(crate) const SESSION_VERSION: u32 = 3;
+const MIGRATED_V1_NOTICE: &str = "Сет теперь состоит из секции Welcome и шести стадий (Opening … Grounding). Треки прежних секций 5Rhythms не перенесены; плейлист и библиотека сохранены.";
 
 /// Пустые секции по умолчанию в порядке SPEC §5.3.
 pub(crate) fn default_sections() -> Vec<Section> {
@@ -165,6 +165,21 @@ fn migrate_v1(mut value: serde_json::Value) -> Option<Session> {
         .map(|entry| entry.track_id.clone())
         .collect();
     session.tracks.retain(|id, _| referenced.contains(id));
+    Some(session)
+}
+
+/// Версия 2 хранила шесть стадий без Welcome: в начало добавляется пустая
+/// секция Welcome, остальное не меняется (D-27).
+fn migrate_v2(mut value: serde_json::Value) -> Option<Session> {
+    value
+        .as_object_mut()?
+        .insert("version".into(), SESSION_VERSION.into());
+    let mut session = serde_json::from_value::<Session>(value).ok()?;
+    if session.sections.iter().any(|x| x.id == SectionId::Welcome) {
+        return None;
+    }
+    let welcome = default_sections().into_iter().next()?;
+    session.sections.insert(0, welcome);
     Some(session)
 }
 
@@ -215,7 +230,7 @@ enum ReadResult {
     Missing,
     Invalid,
     Newer,
-    /// Второе поле: сессия получена миграцией старой версии.
+    /// Второе поле: сет очищен миграцией версии 1, нужно уведомление.
     Valid(Box<Session>, bool),
 }
 fn read(path: &Path) -> Result<ReadResult, AppError> {
@@ -232,10 +247,10 @@ fn read(path: &Path) -> Result<ReadResult, AppError> {
     if version.is_some_and(|v| v > u64::from(SESSION_VERSION)) {
         return Ok(ReadResult::Newer);
     }
-    let (session, migrated) = if version == Some(1) {
-        (migrate_v1(value), true)
-    } else {
-        (serde_json::from_value::<Session>(value).ok(), false)
+    let (session, migrated) = match version {
+        Some(1) => (migrate_v1(value), true),
+        Some(2) => (migrate_v2(value), false),
+        _ => (serde_json::from_value::<Session>(value).ok(), false),
     };
     match session {
         Some(s) if validate(&s) => Ok(ReadResult::Valid(Box::new(s), migrated)),
@@ -687,6 +702,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "welcome",
                 "opening",
                 "warmUp",
                 "buildUp",
@@ -699,6 +715,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "Welcome",
                 "Opening",
                 "Warm-up",
                 "Build-up",
@@ -710,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn version_1_loads_with_empty_six_stage_set() {
+    fn version_1_loads_with_empty_default_set() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("session.json");
         let track = |name: &str| {
@@ -773,6 +790,60 @@ mod tests {
         let reloaded = load(&file).unwrap();
         assert!(reloaded.notice.is_none());
         assert_eq!(reloaded.session.unwrap().sections, default_sections());
+    }
+
+    #[test]
+    fn version_2_gets_empty_welcome_and_keeps_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        let p = dir.path().join("трек.mp3");
+        fs::write(&p, b"x").unwrap();
+        let id = path::path_to_id(&p).unwrap();
+        let mut current = sample();
+        current.tracks.insert(
+            id.clone(),
+            Track {
+                id: id.clone(),
+                path: id.clone(),
+                size: 1,
+                mtime: 0,
+                source: TrackSource::External,
+                title: None,
+                artist: None,
+                duration: None,
+                bpm: None,
+                key: None,
+                status: TrackStatus::Ok,
+            },
+        );
+        current.sections[4].collapsed = true;
+        current.sections[4].entries.push(Entry {
+            entry_id: "s1".into(),
+            track_id: id.clone(),
+        });
+        let mut v2 = serde_json::to_value(&current).unwrap();
+        v2["version"] = 2.into();
+        v2["sections"].as_array_mut().unwrap().remove(0);
+        let old_bytes = serde_json::to_vec(&v2).unwrap();
+        fs::write(&file, &old_bytes).unwrap();
+
+        let loaded = load(&file).unwrap();
+        assert!(!loaded.read_only);
+        assert!(loaded.notice.is_none());
+        let session = loaded.session.unwrap();
+        assert_eq!(session.version, SESSION_VERSION);
+        assert_eq!(session.sections, current.sections);
+        assert_eq!(session.tracks, current.tracks);
+
+        save(&file, &session).unwrap();
+        assert_eq!(fs::read(backup_path(&file)).unwrap(), old_bytes);
+
+        // Версия 2 с Welcome — некорректный файл.
+        let mut broken = serde_json::to_value(&current).unwrap();
+        broken["version"] = 2.into();
+        broken["sections"].as_array_mut().unwrap().pop();
+        fs::write(&file, serde_json::to_vec(&broken).unwrap()).unwrap();
+        assert!(matches!(read(&file).unwrap(), ReadResult::Invalid));
     }
 
     #[test]

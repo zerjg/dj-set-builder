@@ -9,6 +9,7 @@ beforeEach(() => {
 });
 
 const EXPECTED = [
+  ["Welcome", "#D97BA6"],
   ["Opening", "#2BB3A3"],
   ["Warm-up", "#7CB342"],
   ["Build-up", "#F28C28"],
@@ -23,13 +24,13 @@ const rgb = (hex: string) => {
 };
 
 describe("SetBoard", () => {
-  it("шесть секций в порядке §5.3: номер, имя, цвет полосы", () => {
+  it("семь секций в порядке §5.3: номер с 0, имя, цвет полосы", () => {
     render(<SetBoard />);
     const sections = screen.getAllByRole("region");
-    expect(sections).toHaveLength(6);
+    expect(sections).toHaveLength(7);
     sections.forEach((el, i) => {
       const [name, color] = EXPECTED[i]!;
-      expect(within(el).getByText(String(i + 1))).toBeInTheDocument();
+      expect(within(el).getByText(String(i))).toBeInTheDocument();
       expect(within(el).getByText(name)).toBeInTheDocument();
       expect(el).toHaveStyle({ borderLeftColor: rgb(color) });
     });
@@ -45,12 +46,12 @@ describe("SetBoard", () => {
 
   it("клик сворачивает только свою секцию", async () => {
     render(<SetBoard />);
-    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(6);
+    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(7);
     const header = screen.getByRole("button", { name: /Peak/ });
     await userEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(5);
-    for (const name of ["Opening", "Warm-up", "Build-up", "Descent", "Grounding"]) {
+    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(6);
+    for (const name of ["Welcome", "Opening", "Warm-up", "Build-up", "Descent", "Grounding"]) {
       expect(screen.getByRole("button", { name: new RegExp(name) })).toHaveAttribute("aria-expanded", "true");
     }
   });

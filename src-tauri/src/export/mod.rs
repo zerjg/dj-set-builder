@@ -219,11 +219,8 @@ fn export_with_tracks(
         let mut paths = copies.iter().map(String::as_str);
         for (index, section, group) in groups {
             playlists.push((
-                format!(
-                    "{} {}.{extension}",
-                    index + 1,
-                    short_component(&section.name)
-                ),
+                // Номер секции — её индекс, нумерация с 0 (SPEC §5.3, EXP-03).
+                format!("{index} {}.{extension}", short_component(&section.name)),
                 render(group.iter().copied().zip(paths.by_ref())),
             ));
         }
@@ -360,11 +357,7 @@ fn export(req: ExportRequest, active_root: Option<String>) -> Result<ExportRepor
         }
         for (index, section, group) in groups {
             files.push((
-                folder.join(format!(
-                    "{} {}.{extension}",
-                    index + 1,
-                    clean_name(&section.name)
-                )),
+                folder.join(format!("{index} {}.{extension}", clean_name(&section.name))),
                 render_original(&group),
             ));
         }
@@ -508,7 +501,17 @@ mod tests {
             set_name: "Сет".into(),
             format: ExportFormat::M3u8,
             structure: ExportStructure::Both,
-            sections: vec![section],
+            // Как в UI: все секции по порядку §5.3, пустая Welcome не экспортируется.
+            sections: vec![
+                Section {
+                    id: SectionId::Welcome,
+                    name: "Welcome".into(),
+                    color: "red".into(),
+                    collapsed: false,
+                    entries: vec![],
+                },
+                section,
+            ],
             tracks: BTreeMap::from([("a".into(), track)]),
             overwrite: false,
             with_tracks: false,
@@ -524,6 +527,9 @@ mod tests {
         assert_eq!(result.skipped, 1);
         let content = fs::read_to_string(temp.path().join("Сет.m3u8")).unwrap();
         assert_eq!(content.matches("Артист - Название").count(), 2);
+        // Номер секции в имени — её индекс, с 0 (EXP-03).
+        assert!(temp.path().join("Сет").join("1 Opening.m3u8").is_file());
+        assert!(!temp.path().join("Сет").join("0 Welcome.m3u8").exists());
         assert_eq!(
             content
                 .lines()
@@ -580,7 +586,7 @@ mod tests {
         second.id = "b".into();
         second.path = other.to_string_lossy().into_owned();
         req.tracks.insert("b".into(), second);
-        req.sections[0].entries.push(Entry {
+        req.sections[1].entries.push(Entry {
             entry_id: "4".into(),
             track_id: "b".into(),
         });

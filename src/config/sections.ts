@@ -6,8 +6,9 @@ export interface SectionDefaults {
   color: string;
 }
 
-/** Секции и цвета по умолчанию (SPEC §5.3), в порядке отображения. Те же значения — в Rust (`SectionId::DEFAULTS`). */
+/** Секции и цвета по умолчанию (SPEC §5.3), в порядке отображения; номер секции — индекс, с 0. Те же значения — в Rust (`SectionId::DEFAULTS`). */
 export const DEFAULT_SECTIONS = [
+  { id: "welcome", name: "Welcome", color: "#D97BA6" },
   { id: "opening", name: "Opening", color: "#2BB3A3" },
   { id: "warmUp", name: "Warm-up", color: "#7CB342" },
   { id: "buildUp", name: "Build-up", color: "#F28C28" },

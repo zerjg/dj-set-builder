@@ -304,7 +304,7 @@ export type Section = {
 	entries: Entry[],
 };
 
-export type SectionId = "opening" | "warmUp" | "buildUp" | "peak" | "descent" | "grounding";
+export type SectionId = "welcome" | "opening" | "warmUp" | "buildUp" | "peak" | "descent" | "grounding";
 
 export type Session = Session_Serialize | Session_Deserialize;
 
