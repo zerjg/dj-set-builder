@@ -4,7 +4,7 @@ export type { Track, FolderNode } from "@/ipc";
 export type TrackId = string; // нормализованный абсолютный путь
 export type EntryId = string; // uuid
 /** Идентификаторы секций (SPEC §7). */
-export type SectionId = "flowing" | "staccato" | "chaos" | "lyrical" | "stillness";
+export type SectionId = "opening" | "warmUp" | "buildUp" | "peak" | "descent" | "grounding";
 
 export interface Entry {
   entryId: EntryId;

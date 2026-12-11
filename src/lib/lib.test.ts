@@ -54,7 +54,7 @@ const track = (id: string, duration: number | null = null): Track => ({
 });
 
 const section = (trackIds: string[]): Section => ({
-  id: "flowing",
+  id: "opening",
   name: "F",
   color: "#000000",
   collapsed: false,

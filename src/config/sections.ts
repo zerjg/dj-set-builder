@@ -6,13 +6,14 @@ export interface SectionDefaults {
   color: string;
 }
 
-/** Секции и цвета по умолчанию (SPEC §5.3), в порядке отображения. */
+/** Секции и цвета по умолчанию (SPEC §5.3), в порядке отображения. Те же значения — в Rust (`SectionId::DEFAULTS`). */
 export const DEFAULT_SECTIONS = [
-  { id: "flowing", name: "Flowing", color: "#2BB3A3" },
-  { id: "staccato", name: "Staccato", color: "#F28C28" },
-  { id: "chaos", name: "Chaos", color: "#E0245E" },
-  { id: "lyrical", name: "Lyrical", color: "#E8B923" },
-  { id: "stillness", name: "Stillness", color: "#5B5BD6" },
+  { id: "opening", name: "Opening", color: "#2BB3A3" },
+  { id: "warmUp", name: "Warm-up", color: "#7CB342" },
+  { id: "buildUp", name: "Build-up", color: "#F28C28" },
+  { id: "peak", name: "Peak", color: "#E0245E" },
+  { id: "descent", name: "Descent", color: "#E8B923" },
+  { id: "grounding", name: "Grounding", color: "#5B5BD6" },
 ] as const satisfies readonly SectionDefaults[];
 
 export const SECTION_IDS = DEFAULT_SECTIONS.map((s) => s.id);

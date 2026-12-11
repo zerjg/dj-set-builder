@@ -483,8 +483,8 @@ mod tests {
             status: TrackStatus::Ok,
         };
         let section = Section {
-            id: SectionId::Flowing,
-            name: "Flowing".into(),
+            id: SectionId::Opening,
+            name: "Opening".into(),
             color: "red".into(),
             collapsed: false,
             entries: vec![
@@ -585,8 +585,8 @@ mod tests {
             track_id: "b".into(),
         });
         req.sections.push(Section {
-            id: SectionId::Staccato,
-            name: "Staccato".into(),
+            id: SectionId::WarmUp,
+            name: "Warm-up".into(),
             color: "red".into(),
             collapsed: false,
             entries: vec![Entry {

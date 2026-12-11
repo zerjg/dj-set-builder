@@ -14,11 +14,11 @@ describe("записи плейлиста и сета", () => {
     expect(usePlaylistStore.getState().entries.map((e) => e.trackId)).toEqual(["б", "а"]);
   });
   it("разрешает повторы и переносит именно выбранную запись между секциями", () => {
-    const store = useSetStore.getState(); store.insertTracks("flowing", ["а", "а"]);
+    const store = useSetStore.getState(); store.insertTracks("opening", ["а", "а"]);
     const entries = useSetStore.getState().sections[0]?.entries ?? [];
     expect(entries).toHaveLength(2); expect(entries[0]?.entryId).not.toBe(entries[1]?.entryId);
     const entry = entries[0]; if (!entry) throw new Error("нет записи");
-    store.moveEntry(entry.entryId, "chaos");
+    store.moveEntry(entry.entryId, "buildUp");
     expect(useSetStore.getState().sections[0]?.entries).toHaveLength(1);
     expect(useSetStore.getState().sections[2]?.entries[0]?.entryId).toBe(entry.entryId);
   });

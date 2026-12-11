@@ -6,29 +6,30 @@ beforeEach(() => {
 });
 
 describe("set store", () => {
-  it("пять секций в порядке §5.3", () => {
+  it("шесть секций в порядке §5.3", () => {
     const s = useSetStore.getState().sections;
     expect(s.map((x) => [x.id, x.name, x.color])).toEqual([
-      ["flowing", "Flowing", "#2BB3A3"],
-      ["staccato", "Staccato", "#F28C28"],
-      ["chaos", "Chaos", "#E0245E"],
-      ["lyrical", "Lyrical", "#E8B923"],
-      ["stillness", "Stillness", "#5B5BD6"],
+      ["opening", "Opening", "#2BB3A3"],
+      ["warmUp", "Warm-up", "#7CB342"],
+      ["buildUp", "Build-up", "#F28C28"],
+      ["peak", "Peak", "#E0245E"],
+      ["descent", "Descent", "#E8B923"],
+      ["grounding", "Grounding", "#5B5BD6"],
     ]);
     expect(s.every((x) => !x.collapsed && x.entries.length === 0)).toBe(true);
   });
 
   it("toggleSectionCollapsed меняет только нужную секцию", () => {
-    useSetStore.getState().toggleSectionCollapsed("chaos");
+    useSetStore.getState().toggleSectionCollapsed("peak");
     const s = useSetStore.getState().sections;
-    expect(s.filter((x) => x.collapsed).map((x) => x.id)).toEqual(["chaos"]);
-    useSetStore.getState().toggleSectionCollapsed("chaos");
+    expect(s.filter((x) => x.collapsed).map((x) => x.id)).toEqual(["peak"]);
+    useSetStore.getState().toggleSectionCollapsed("peak");
     expect(useSetStore.getState().sections.some((x) => x.collapsed)).toBe(false);
   });
 
   it("setSectionCollapsed задаёт значение", () => {
-    useSetStore.getState().setSectionCollapsed("lyrical", true);
-    useSetStore.getState().setSectionCollapsed("lyrical", true);
+    useSetStore.getState().setSectionCollapsed("peak", true);
+    useSetStore.getState().setSectionCollapsed("peak", true);
     expect(useSetStore.getState().sections[3]?.collapsed).toBe(true);
   });
 

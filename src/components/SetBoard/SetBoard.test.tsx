@@ -9,11 +9,12 @@ beforeEach(() => {
 });
 
 const EXPECTED = [
-  ["Flowing", "#2BB3A3"],
-  ["Staccato", "#F28C28"],
-  ["Chaos", "#E0245E"],
-  ["Lyrical", "#E8B923"],
-  ["Stillness", "#5B5BD6"],
+  ["Opening", "#2BB3A3"],
+  ["Warm-up", "#7CB342"],
+  ["Build-up", "#F28C28"],
+  ["Peak", "#E0245E"],
+  ["Descent", "#E8B923"],
+  ["Grounding", "#5B5BD6"],
 ] as const;
 
 const rgb = (hex: string) => {
@@ -22,10 +23,10 @@ const rgb = (hex: string) => {
 };
 
 describe("SetBoard", () => {
-  it("пять секций в порядке §5.3: номер, имя, цвет полосы", () => {
+  it("шесть секций в порядке §5.3: номер, имя, цвет полосы", () => {
     render(<SetBoard />);
     const sections = screen.getAllByRole("region");
-    expect(sections).toHaveLength(5);
+    expect(sections).toHaveLength(6);
     sections.forEach((el, i) => {
       const [name, color] = EXPECTED[i]!;
       expect(within(el).getByText(String(i + 1))).toBeInTheDocument();
@@ -36,7 +37,7 @@ describe("SetBoard", () => {
 
   it("заголовок содержит «0 треков» и 0:00", () => {
     render(<SetBoard />);
-    const header = screen.getByRole("button", { name: /Flowing/ });
+    const header = screen.getByRole("button", { name: /Opening/ });
     expect(header).toHaveTextContent("0 треков");
     expect(header).toHaveTextContent("0:00");
     expect(header).toHaveAttribute("aria-expanded", "true");
@@ -44,12 +45,12 @@ describe("SetBoard", () => {
 
   it("клик сворачивает только свою секцию", async () => {
     render(<SetBoard />);
-    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(5);
-    const header = screen.getByRole("button", { name: /Chaos/ });
+    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(6);
+    const header = screen.getByRole("button", { name: /Peak/ });
     await userEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(4);
-    for (const name of ["Flowing", "Staccato", "Lyrical", "Stillness"]) {
+    expect(screen.getAllByText("Перетащите треки сюда")).toHaveLength(5);
+    for (const name of ["Opening", "Warm-up", "Build-up", "Descent", "Grounding"]) {
       expect(screen.getByRole("button", { name: new RegExp(name) })).toHaveAttribute("aria-expanded", "true");
     }
   });

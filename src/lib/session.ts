@@ -29,7 +29,7 @@ function snapshot(createdAt: string): Session {
     return track === undefined ? [] : [[id, track] as const];
   });
   return {
-    version: 1,
+    version: 2,
     createdAt,
     setName,
     libraryRoot: root,

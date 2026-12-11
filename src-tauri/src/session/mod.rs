@@ -59,7 +59,7 @@ pub struct ExpandedPaths {
 pub struct SessionCloseRequested;
 
 use crate::library::{meta, path, scan};
-use crate::model::{TrackSource, TrackStatus};
+use crate::model::{SectionId, TrackSource, TrackStatus};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -131,6 +131,43 @@ pub(crate) fn validate_library_root(file: &Path, root: &Path) -> Result<(), AppE
     Ok(())
 }
 
+/// Текущая версия формата `session.json` (SPEC §9.1, SES-06).
+pub(crate) const SESSION_VERSION: u32 = 2;
+const MIGRATED_V1_NOTICE: &str = "Сет теперь состоит из шести стадий (Opening … Grounding). Треки прежних секций 5Rhythms не перенесены; плейлист и библиотека сохранены.";
+
+/// Пустые секции по умолчанию в порядке SPEC §5.3.
+pub(crate) fn default_sections() -> Vec<Section> {
+    SectionId::DEFAULTS
+        .iter()
+        .map(|&(id, name, color)| Section {
+            id,
+            name: name.into(),
+            color: color.into(),
+            collapsed: false,
+            entries: vec![],
+        })
+        .collect()
+}
+
+/// Версия 1 хранила пять секций 5Rhythms. Сет очищается, треки, на которые
+/// больше никто не ссылается, удаляются, остальное состояние сохраняется (D-26).
+fn migrate_v1(mut value: serde_json::Value) -> Option<Session> {
+    let object = value.as_object_mut()?;
+    object.insert("version".into(), SESSION_VERSION.into());
+    object.insert(
+        "sections".into(),
+        serde_json::to_value(default_sections()).ok()?,
+    );
+    let mut session = serde_json::from_value::<Session>(value).ok()?;
+    let referenced: HashSet<_> = session
+        .custom_playlist
+        .iter()
+        .map(|entry| entry.track_id.clone())
+        .collect();
+    session.tracks.retain(|id, _| referenced.contains(id));
+    Some(session)
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name("session.bak.json")
 }
@@ -138,8 +175,8 @@ fn backup_path(path: &Path) -> PathBuf {
 fn validate(s: &Session) -> bool {
     let mut ids = HashSet::new();
     let mut section_ids = HashSet::new();
-    if s.version != 1
-        || s.sections.len() != 5
+    if s.version != SESSION_VERSION
+        || s.sections.len() != SectionId::DEFAULTS.len()
         || !s.settings.volume.is_finite()
         || !(0.0..=1.0).contains(&s.settings.volume)
     {
@@ -178,7 +215,8 @@ enum ReadResult {
     Missing,
     Invalid,
     Newer,
-    Valid(Box<Session>),
+    /// Второе поле: сессия получена миграцией старой версии.
+    Valid(Box<Session>, bool),
 }
 fn read(path: &Path) -> Result<ReadResult, AppError> {
     let bytes = match fs::read(path) {
@@ -190,15 +228,17 @@ fn read(path: &Path) -> Result<ReadResult, AppError> {
         Ok(v) => v,
         Err(_) => return Ok(ReadResult::Invalid),
     };
-    if value
-        .get("version")
-        .and_then(|v| v.as_u64())
-        .is_some_and(|v| v > 1)
-    {
+    let version = value.get("version").and_then(|v| v.as_u64());
+    if version.is_some_and(|v| v > u64::from(SESSION_VERSION)) {
         return Ok(ReadResult::Newer);
     }
-    match serde_json::from_value::<Session>(value) {
-        Ok(s) if validate(&s) => Ok(ReadResult::Valid(Box::new(s))),
+    let (session, migrated) = if version == Some(1) {
+        (migrate_v1(value), true)
+    } else {
+        (serde_json::from_value::<Session>(value).ok(), false)
+    };
+    match session {
+        Some(s) if validate(&s) => Ok(ReadResult::Valid(Box::new(s), migrated)),
         _ => Ok(ReadResult::Invalid),
     }
 }
@@ -238,24 +278,35 @@ fn load(path: &Path) -> Result<SessionLoad, AppError> {
     let backup = read(&backup_path);
     let newer_backup =
         "Резервная копия создана более новой версией приложения; сохранение отключено";
+    let mut migrated = false;
     let (mut session, mut notice, read_only) = match (main, backup) {
-        (ReadResult::Valid(s), Ok(ReadResult::Newer)) => {
+        (ReadResult::Valid(s, m), Ok(ReadResult::Newer)) => {
+            migrated = m;
             (Some(*s), Some(newer_backup.into()), true)
         }
-        (ReadResult::Valid(s), Ok(_)) => (Some(*s), None, false),
-        (ReadResult::Valid(s), Err(err)) => (
-            Some(*s),
-            Some(format!(
-                "Резервная копия недоступна; сохранение отключено: {}",
-                err.message
-            )),
-            true,
-        ),
-        (_, Ok(ReadResult::Valid(s))) => (
-            Some(*s),
-            Some("Сессия восстановлена из резервной копии".into()),
-            false,
-        ),
+        (ReadResult::Valid(s, m), Ok(_)) => {
+            migrated = m;
+            (Some(*s), None, false)
+        }
+        (ReadResult::Valid(s, m), Err(err)) => {
+            migrated = m;
+            (
+                Some(*s),
+                Some(format!(
+                    "Резервная копия недоступна; сохранение отключено: {}",
+                    err.message
+                )),
+                true,
+            )
+        }
+        (_, Ok(ReadResult::Valid(s, m))) => {
+            migrated = m;
+            (
+                Some(*s),
+                Some("Сессия восстановлена из резервной копии".into()),
+                false,
+            )
+        }
         (_, Ok(ReadResult::Newer)) => (None, Some(newer_backup.into()), true),
         (_, Err(err)) => return Err(err),
         (main, Ok(backup)) => {
@@ -277,6 +328,12 @@ fn load(path: &Path) -> Result<SessionLoad, AppError> {
             }
         }
     };
+    if migrated {
+        notice = Some(match notice {
+            Some(previous) => format!("{previous} {MIGRATED_V1_NOTICE}"),
+            None => MIGRATED_V1_NOTICE.into(),
+        });
+    }
     if let Some(session) = &mut session {
         if session
             .library_root
@@ -381,7 +438,7 @@ fn save(path: &Path, session: &Session) -> Result<(), AppError> {
                 "сессия создана более новой версией; запись запрещена",
             ))
         }
-        ReadResult::Valid(_) => {
+        ReadResult::Valid(..) => {
             let bytes = fs::read(path).map_err(error)?;
             atomic_write(&backup_path(path), &bytes)?;
         }
@@ -514,32 +571,17 @@ pub async fn session_close(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ExportStructure, SectionId};
+    use crate::model::ExportStructure;
 
     fn sample() -> Session {
         Session {
-            version: 1,
+            version: SESSION_VERSION,
             created_at: "2026-12-10T00:00:00Z".into(),
             set_name: "Тест".into(),
             library_root: None,
             tracks: BTreeMap::new(),
             custom_playlist: vec![],
-            sections: [
-                SectionId::Flowing,
-                SectionId::Staccato,
-                SectionId::Chaos,
-                SectionId::Lyrical,
-                SectionId::Stillness,
-            ]
-            .into_iter()
-            .map(|id| Section {
-                id,
-                name: "Тест".into(),
-                color: "#ffffff".into(),
-                collapsed: false,
-                entries: vec![],
-            })
-            .collect(),
+            sections: default_sections(),
             ui: SessionUi {
                 library_panel_collapsed: false,
                 playlist_panel_collapsed: false,
@@ -634,6 +676,103 @@ mod tests {
             load(&file).unwrap().session.unwrap().set_name,
             session.set_name
         );
+    }
+
+    #[test]
+    fn default_sections_follow_spec_order() {
+        let ids: Vec<_> = default_sections()
+            .iter()
+            .map(|x| serde_json::to_value(x.id).unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "opening",
+                "warmUp",
+                "buildUp",
+                "peak",
+                "descent",
+                "grounding"
+            ]
+        );
+        let names: Vec<_> = default_sections().into_iter().map(|x| x.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Opening",
+                "Warm-up",
+                "Build-up",
+                "Peak",
+                "Descent",
+                "Grounding"
+            ]
+        );
+    }
+
+    #[test]
+    fn version_1_loads_with_empty_six_stage_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        let track = |name: &str| {
+            let p = dir.path().join(name);
+            fs::write(&p, b"x").unwrap();
+            let id = path::path_to_id(&p).unwrap();
+            serde_json::json!({
+                "id": id, "path": id, "size": 1, "mtime": 0, "source": "external",
+                "title": null, "artist": null, "duration": null, "bpm": null,
+                "key": null, "status": "ok"
+            })
+        };
+        let in_playlist = track("плейлист.mp3");
+        let in_set = track("сет.mp3");
+        let playlist_id = in_playlist["id"].as_str().unwrap().to_owned();
+        let set_id = in_set["id"].as_str().unwrap().to_owned();
+        let old_section = |id: &str, entries: serde_json::Value| {
+            serde_json::json!({ "id": id, "name": id, "color": "#ffffff",
+                                "collapsed": true, "entries": entries })
+        };
+        let v1 = serde_json::json!({
+            "version": 1,
+            "createdAt": "2026-12-10T00:00:00Z",
+            "setName": "Старый сет",
+            "libraryRoot": null,
+            "tracks": { &playlist_id: in_playlist, &set_id: in_set },
+            "customPlaylist": [ { "entryId": "p1", "trackId": &playlist_id } ],
+            "sections": [
+                old_section("flowing", serde_json::json!([
+                    { "entryId": "s1", "trackId": &set_id },
+                    { "entryId": "s2", "trackId": &playlist_id }
+                ])),
+                old_section("staccato", serde_json::json!([])),
+                old_section("chaos", serde_json::json!([])),
+                old_section("lyrical", serde_json::json!([])),
+                old_section("stillness", serde_json::json!([]))
+            ],
+            "ui": { "libraryPanelCollapsed": true, "playlistPanelCollapsed": false,
+                    "expandedFolders": [] },
+            "settings": { "volume": 0.5, "audioDevice": null, "exportStructure": "sections" }
+        });
+        let old_bytes = serde_json::to_vec(&v1).unwrap();
+        fs::write(&file, &old_bytes).unwrap();
+
+        let loaded = load(&file).unwrap();
+        assert!(!loaded.read_only);
+        assert!(loaded.notice.unwrap().contains("шести стадий"));
+        let session = loaded.session.unwrap();
+        assert_eq!(session.version, SESSION_VERSION);
+        assert_eq!(session.sections, default_sections());
+        assert_eq!(session.set_name, "Старый сет");
+        assert_eq!(session.custom_playlist.len(), 1);
+        assert_eq!(session.tracks.keys().collect::<Vec<_>>(), [&playlist_id]);
+        assert!(session.ui.library_panel_collapsed);
+        assert_eq!(session.settings.volume, 0.5);
+        assert_eq!(session.settings.export_structure, ExportStructure::Sections);
+
+        save(&file, &session).unwrap();
+        assert_eq!(fs::read(backup_path(&file)).unwrap(), old_bytes);
+        let reloaded = load(&file).unwrap();
+        assert!(reloaded.notice.is_none());
+        assert_eq!(reloaded.session.unwrap().sections, default_sections());
     }
 
     #[test]

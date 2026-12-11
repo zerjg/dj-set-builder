@@ -47,11 +47,25 @@ pub struct Track {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SectionId {
-    Flowing,
-    Staccato,
-    Chaos,
-    Lyrical,
-    Stillness,
+    Opening,
+    WarmUp,
+    BuildUp,
+    Peak,
+    Descent,
+    Grounding,
+}
+
+impl SectionId {
+    /// Секции по умолчанию в порядке SPEC §5.3: id, название, цвет.
+    /// Те же значения задаёт UI в `src/config/sections.ts`.
+    pub const DEFAULTS: [(SectionId, &'static str, &'static str); 6] = [
+        (SectionId::Opening, "Opening", "#2BB3A3"),
+        (SectionId::WarmUp, "Warm-up", "#7CB342"),
+        (SectionId::BuildUp, "Build-up", "#F28C28"),
+        (SectionId::Peak, "Peak", "#E0245E"),
+        (SectionId::Descent, "Descent", "#E8B923"),
+        (SectionId::Grounding, "Grounding", "#5B5BD6"),
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

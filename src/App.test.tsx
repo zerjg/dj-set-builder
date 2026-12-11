@@ -45,7 +45,7 @@ describe.each([
     expect(strip).toHaveTextContent(title);
     expect(strip).toHaveFocus();
     expect(screen.getByRole("main")).toBeInTheDocument();
-    expect(screen.getAllByRole("region")).toHaveLength(5);
+    expect(screen.getAllByRole("region")).toHaveLength(6);
 
     await userEvent.click(strip);
     const back = screen.getByRole("button", { name: `Свернуть панель «${title}»` });
