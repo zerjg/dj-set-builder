@@ -1,6 +1,6 @@
 [package]
 name = "dj-set-builder"
-version = "0.1.0"
+version = "0.2.0"
 description = "DJ Set Builder"
 edition = "2021"
 # rust-version не задан: проект собирается на актуальном stable (см. CI).
