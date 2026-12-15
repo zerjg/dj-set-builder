@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
+import { useSelectionStore } from "@/store/selection";
 import { createDefaultSections, useSetStore } from "@/store/set";
 import { SetBoard } from "./SetBoard";
 
@@ -54,5 +55,14 @@ describe("SetBoard", () => {
     for (const name of ["Welcome", "Opening", "Warm-up", "Build-up", "Descent", "Grounding"]) {
       expect(screen.getByRole("button", { name: new RegExp(name) })).toHaveAttribute("aria-expanded", "true");
     }
+  });
+
+  it("TRK-09: клик по названию выделяет строку", async () => {
+    useSetStore.getState().insertTracks("opening", ["/m/Трек.mp3"]);
+    render(<SetBoard />);
+    await userEvent.click(screen.getByText("Трек"));
+    const entryId = useSetStore.getState().sections[1]?.entries[0]?.entryId;
+    expect(useSelectionStore.getState().selected).toEqual({ list: "set", entryId });
+    expect(document.querySelector("[data-selected]")).not.toBeNull();
   });
 });

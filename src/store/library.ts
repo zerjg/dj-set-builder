@@ -1,3 +1,4 @@
+import { historyReferences } from "@/store/history";
 import { usePlaylistStore } from "@/store/playlist";
 import { useSetStore } from "@/store/set";
 import { create } from "zustand";
@@ -100,7 +101,7 @@ let activeInit: LibraryInit | null = null;
 
 export const useLibraryStore = create<LibraryState>()((set, get) => {
   const pruneRegistry = (tree: FolderNode) => {
-    useTracksStore.getState().pruneLibrary(collectFileIds(tree), (id) => usePlaylistStore.getState().entries.some((e) => e.trackId === id) || useSetStore.getState().sections.some((section) => section.entries.some((e) => e.trackId === id)));
+    useTracksStore.getState().pruneLibrary(collectFileIds(tree), (id) => usePlaylistStore.getState().entries.some((e) => e.trackId === id) || useSetStore.getState().sections.some((section) => section.entries.some((e) => e.trackId === id)) || historyReferences(id));
   };
 
   /** LIB-04, NFR-02: фоновый расчёт пиков для всех треков дерева в порядке дерева. */

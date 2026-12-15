@@ -1,7 +1,8 @@
 import { DropZone } from "@/components/DragDrop/DragDrop";
 import { TrackRow } from "@/components/TrackRow";
+import { removeEntry } from "@/lib/entryActions";
 import { trackDisplayName } from "@/lib/trackDisplay";
-import { useSetStore } from "@/store/set";
+import { useSelectionStore } from "@/store/selection";
 import { entriesDuration } from "@/lib/duration";
 import { formatDuration, formatTrackCount } from "@/lib/format";
 import { ChevronDownIcon, ChevronRightIcon } from "@/components/icons";
@@ -16,6 +17,8 @@ interface Props {
 
 export function SectionView({ section, index, tracks, onToggle }: Props) {
   const { name, color, collapsed, entries } = section;
+  const selected = useSelectionStore((s) => (s.selected?.list === "set" ? s.selected.entryId : null));
+  const select = useSelectionStore((s) => s.select);
   return (
     <section aria-label={name} className="overflow-hidden rounded-md border border-border bg-panel" style={{ borderLeft: `4px solid ${color}` }}>
       <DropZone id={`section-header:${section.id}`} data={{ kind: "section", section: section.id }}><button
@@ -43,7 +46,7 @@ export function SectionView({ section, index, tracks, onToggle }: Props) {
           )}
           {entries.map((entry, entryIndex) => <div key={entry.entryId}>
             <DropZone id={`section-insert:${entry.entryId}`} data={{ kind: "section", section: section.id, index: entryIndex }} className="border-t-2 border-transparent">
-            <TrackRow id={entry.trackId} track={tracks[entry.trackId]} accentColor={color} onRemove={() => useSetStore.getState().removeEntry(entry.entryId)} dragData={{ kind: "set", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
+            <TrackRow id={entry.trackId} track={tracks[entry.trackId]} accentColor={color} selected={selected === entry.entryId} onSelect={() => select({ list: "set", entryId: entry.entryId })} onRemove={() => removeEntry("set", entry.entryId)} dragData={{ kind: "set", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
           </div>)}
         </DropZone>
       )}

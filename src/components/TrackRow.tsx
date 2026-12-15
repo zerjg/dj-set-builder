@@ -26,9 +26,13 @@ export interface TrackRowProps {
   /** Файл пропал (этап 6): строка приглушается. */
   missing?: boolean;
   dragData?: DragData;
+  /** TRK-09: строка выделена (плейлист и сет). */
+  selected?: boolean;
+  /** TRK-09: клик по названию выделяет строку. */
+  onSelect?: () => void;
 }
 
-function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, dragData }: TrackRowProps) {
+function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, dragData, selected = false, onSelect }: TrackRowProps) {
   const name = trackDisplayName(track, id);
   const duration = track?.duration;
   const isCurrent = usePlayerStore((s) => s.trackId === id);
@@ -39,7 +43,8 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, d
   const isMissing = missing ?? track?.status === "missing";
   return (
     <div
-      className={`group flex flex-col gap-1 px-2 py-1 ${isMissing ? "opacity-50" : ""}`}
+      data-selected={selected || undefined}
+      className={`group flex flex-col gap-1 px-2 py-1 ${isMissing ? "opacity-50" : ""} ${selected ? "outline-2 -outline-offset-2 outline-accent" : ""}`}
       style={{
         height: TRACK_ROW_HEIGHT,
         paddingLeft: 8 + indent,
@@ -47,7 +52,7 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, d
       }}
     >
       <div className="flex h-5 items-center gap-2">
-        {dragData ? <DragHandle data={dragData}><GripIcon className="h-4 w-4 shrink-0 text-muted" /><span className="min-w-0 truncate text-sm" title={track?.path ?? id}>{name}</span></DragHandle> : <GripIcon className="h-4 w-4 shrink-0 cursor-grab text-muted" />}
+        {dragData ? <DragHandle data={dragData} onSelect={onSelect} selected={selected}><GripIcon className="h-4 w-4 shrink-0 text-muted" /><span className="min-w-0 truncate text-sm" title={track?.path ?? id}>{name}</span></DragHandle> : <GripIcon className="h-4 w-4 shrink-0 cursor-grab text-muted" />}
         <button
           type="button"
           disabled={isMissing}

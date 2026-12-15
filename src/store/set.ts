@@ -23,6 +23,18 @@ export interface SetState {
   setSetName: (name: string) => void;
   toggleSectionCollapsed: (id: SectionId) => void;
   setSectionCollapsed: (id: SectionId, v: boolean) => void;
+  /** SET-09: пустое/пробельное название игнорируется; иначе сохраняется trim. */
+  renameSection: (id: SectionId, name: string) => void;
+  /** SET-09: цвет `#RRGGBB`; другие значения игнорируются. */
+  setSectionColor: (id: SectionId, color: string) => void;
+  /** SET-09: названия и цвета по умолчанию (§5.3); записи и сворачивание не меняются. */
+  resetSectionAppearance: () => void;
+}
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+function patchSection(sections: Section[], id: SectionId, patch: Partial<Section>): Section[] {
+  return sections.map((s) => (s.id === id && Object.entries(patch).some(([k, v]) => s[k as keyof Section] !== v) ? { ...s, ...patch } : s));
 }
 
 export const useSetStore = create<SetState>()((set) => ({
@@ -33,7 +45,7 @@ export const useSetStore = create<SetState>()((set) => ({
     const entries = [...x.entries]; entries.splice(index ?? entries.length, 0, ...ids.map((trackId) => ({ entryId: uuidV4(), trackId })));
     return { ...x, entries };
   }) })),
-  removeEntry: (entryId) => set((s) => ({ sections: s.sections.map((x) => ({ ...x, entries: x.entries.filter((e) => e.entryId !== entryId) })) })),
+  removeEntry: (entryId) => set((s) => ({ sections: s.sections.map((x) => (x.entries.some((e) => e.entryId === entryId) ? { ...x, entries: x.entries.filter((e) => e.entryId !== entryId) } : x)) })),
   moveEntry: (entryId, section, index) => set((s) => {
     let found: Entry | undefined;
     let oldIndex = -1; let oldSection: SectionId | undefined;
@@ -53,4 +65,15 @@ export const useSetStore = create<SetState>()((set) => ({
   },
   toggleSectionCollapsed: (id) => set((s) => ({ sections: withSectionCollapsed(s.sections, id) })),
   setSectionCollapsed: (id, v) => set((s) => ({ sections: withSectionCollapsed(s.sections, id, v) })),
+  renameSection: (id, name) => {
+    const n = name.trim();
+    if (n) set((s) => ({ sections: patchSection(s.sections, id, { name: n }) }));
+  },
+  setSectionColor: (id, color) => {
+    if (HEX_COLOR.test(color)) set((s) => ({ sections: patchSection(s.sections, id, { color: color.toUpperCase() }) }));
+  },
+  resetSectionAppearance: () => set((s) => ({ sections: s.sections.map((x) => {
+    const d = DEFAULT_SECTIONS.find((y) => y.id === x.id);
+    return d && (x.name !== d.name || x.color !== d.color) ? { ...x, name: d.name, color: d.color } : x;
+  }) })),
 }));

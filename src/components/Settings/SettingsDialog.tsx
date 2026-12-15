@@ -3,8 +3,10 @@ import { createPortal } from "react-dom";
 import { commands } from "@/ipc";
 import type { AudioDevice } from "@/ipc";
 import { errorMessage } from "@/lib/errors";
+import { useSetStore } from "@/store/set";
 import { useSettingsStore } from "@/store/settings";
 import { pushToast } from "@/store/toasts";
+import type { Section } from "@/types";
 
 const FOCUSABLE = 'button, input, select, [tabindex]:not([tabindex="-1"])';
 
@@ -20,11 +22,73 @@ function tabStops(root: HTMLElement): HTMLElement[] {
   });
 }
 
+/** SET-09: название секции. Непустое значение применяется сразу; пустое при уходе фокуса возвращается к прежнему. */
+function SectionNameInput({ section, index }: { section: Section; index: number }) {
+  const rename = useSetStore((s) => s.renameSection);
+  const [draft, setDraft] = useState(section.name);
+  const [focused, setFocused] = useState(false);
+  return (
+    <input
+      type="text"
+      aria-label={`Название секции ${index}`}
+      value={focused ? draft : section.name}
+      onFocus={() => {
+        setDraft(section.name);
+        setFocused(true);
+      }}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        rename(section.id, e.target.value);
+      }}
+      onBlur={() => setFocused(false)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      className="min-w-0 flex-1 rounded border border-border bg-panel-2 px-2 py-1 text-sm outline-none focus:border-accent"
+    />
+  );
+}
+
+/** SET-09, CFG-02: названия и цвета секций, сброс по умолчанию. */
+function SectionsSettings() {
+  const sections = useSetStore((s) => s.sections);
+  const setColor = useSetStore((s) => s.setSectionColor);
+  const reset = useSetStore((s) => s.resetSectionAppearance);
+  return (
+    <fieldset className="mt-4 flex flex-col gap-1">
+      <legend className="mb-1 text-sm text-muted">Секции</legend>
+      {sections.map((section, i) => (
+        <div key={section.id} className="flex items-center gap-2">
+          <span className="w-4 shrink-0 text-right text-sm tabular-nums text-muted">{i}</span>
+          <input
+            type="color"
+            aria-label={`Цвет секции ${i}`}
+            value={section.color.toLowerCase()}
+            onChange={(e) => setColor(section.id, e.target.value)}
+            className="h-7 w-9 shrink-0 cursor-pointer rounded border border-border bg-panel-2 p-0.5"
+          />
+          <SectionNameInput section={section} index={i} />
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={reset}
+        className="mt-2 self-start cursor-pointer rounded border border-border bg-panel-2 px-2 py-1 text-sm hover:border-accent"
+      >
+        Сбросить по умолчанию
+      </button>
+    </fieldset>
+  );
+}
+
 export interface SettingsDialogProps {
   onClose: () => void;
 }
 
-/** CFG-01 (пока только «Аудиовыход»). Остальные настройки — этапы 6–7. */
+/** CFG-01, CFG-02 (SET-09). Остальные настройки — этапы 6–7. */
 export function SettingsDialog({ onClose }: SettingsDialogProps) {
   const audioDevice = useSettingsStore((s) => s.audioDevice);
   const selectAudioDevice = useSettingsStore((s) => s.selectAudioDevice);
@@ -90,7 +154,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
         aria-modal="true"
         aria-labelledby="settings-title"
         onKeyDown={onKeyDown}
-        className="w-96 max-w-[90vw] rounded border border-border bg-panel p-4 shadow-xl"
+        className="max-h-[90vh] w-96 max-w-[90vw] overflow-y-auto rounded border border-border bg-panel p-4 shadow-xl"
       >
         <div className="mb-3 flex items-center justify-between">
           <h2 id="settings-title" className="text-base font-semibold">
@@ -127,6 +191,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
               </label>
             ))}
         </fieldset>
+        <SectionsSettings />
       </div>
     </div>,
     document.body,
