@@ -265,6 +265,21 @@ impl<B: Backend> PlayerCore<B> {
     /// PLY-04: пауза / продолжение. Если нужно заново открыть файл (трек доигран или выход был
     /// закрыт по простою), возвращает `Some((id, позиция))` — вызывающий запускает play.
     pub fn toggle(&mut self) -> OpenPlan {
+        if let Some((id, position)) = self.loading.take() {
+            // PLY-10: ⏸ во время загрузки отменяет ожидание (файл не заиграет), трек остаётся
+            // текущим на паузе с позиции запуска: ▶ откроет его снова.
+            self.new_request();
+            self.track = Some(Track {
+                id,
+                duration: None,
+                voice: None,
+                paused: true,
+                ended: false,
+                position,
+            });
+            self.push_state();
+            return None;
+        }
         let track = self.track.as_mut()?;
         if track.ended {
             return Some((track.id.clone(), 0.0));
@@ -814,6 +829,27 @@ mod tests {
         core.finish_load(r2, &id("/b"), 0.0, Fake::prepare("/b", 0.0))
             .unwrap();
         assert_eq!(last_state(&mut core).track_id.as_deref(), Some("/b"));
+    }
+
+    #[test]
+    fn toggle_during_loading_pauses_at_start_position() {
+        let (mut core, sh) = setup();
+        let r = core.begin_load(&id("/a"), 42.0);
+        assert!(core.toggle().is_none());
+        let s = last_state(&mut core);
+        assert!(!s.loading && !s.playing);
+        assert_eq!(s.track_id.as_deref(), Some("/a"));
+        assert_eq!(s.position, 42.0);
+        let e = core
+            .finish_load(r, &id("/a"), 42.0, Fake::prepare("/a", 42.0))
+            .unwrap_err();
+        assert_eq!(e.code, AppErrorCode::Superseded);
+        assert!(
+            sh.borrow().voices.is_empty(),
+            "отменённая загрузка не играет"
+        );
+        // ▶ открывает файл снова с той же позиции.
+        assert_eq!(core.toggle(), Some((id("/a"), 42.0)));
     }
 
     #[test]

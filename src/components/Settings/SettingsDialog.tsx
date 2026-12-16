@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useState } from "react";
+import { Modal } from "@/components/Dialogs/Modal";
 import { commands } from "@/ipc";
 import type { AudioDevice, ExportStructure } from "@/ipc";
 import { revealSessionFile } from "@/lib/session";
@@ -8,20 +8,6 @@ import { useSetStore } from "@/store/set";
 import { useSettingsStore } from "@/store/settings";
 import { pushToast } from "@/store/toasts";
 import type { Section } from "@/types";
-
-const FOCUSABLE = 'button, input, select, [tabindex]:not([tabindex="-1"])';
-
-/** Табличные остановки Tab: из группы радио — только отмеченная (или первая, если отмеченной нет). */
-function tabStops(root: HTMLElement): HTMLElement[] {
-  const all = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)];
-  return all.filter((el) => {
-    if (!(el instanceof HTMLInputElement) || el.type !== "radio" || !el.name) return true;
-    const group = all.filter(
-      (o): o is HTMLInputElement => o instanceof HTMLInputElement && o.type === "radio" && o.name === el.name,
-    );
-    return el === (group.find((o) => o.checked) ?? group[0]);
-  });
-}
 
 /** SET-09: название секции. Непустое значение применяется сразу; пустое при уходе фокуса возвращается к прежнему. */
 function SectionNameInput({ section, index }: { section: Section; index: number }) {
@@ -137,8 +123,6 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
   const selectAudioDevice = useSettingsStore((s) => s.selectAudioDevice);
   const [devices, setDevices] = useState<AudioDevice[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,30 +141,6 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
     };
   }, []);
 
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, []);
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    } else if (e.key === "Tab") {
-      const items = dialogRef.current ? tabStops(dialogRef.current) : [];
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (!first || !last) return;
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  };
-
   const options: Array<{ value: string | null; label: string; note?: string }> = [
     { value: null, label: "Системный по умолчанию" },
     ...(devices ?? []).map((d) => ({ value: d.name, label: d.name, note: d.isDefault ? "системное" : undefined })),
@@ -188,56 +148,63 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
 
   const checkedIdx = options.findIndex((o) => o.value === audioDevice);
 
-  return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50">
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-title"
-        onKeyDown={onKeyDown}
-        className="max-h-[90vh] w-96 max-w-[90vw] overflow-y-auto rounded border border-border bg-panel p-4 shadow-xl"
-      >
-        <div className="mb-3 flex items-center justify-between">
-          <h2 id="settings-title" className="text-base font-semibold">
-            Настройки
-          </h2>
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={onClose}
-            className="cursor-pointer rounded border border-border bg-panel-2 px-2 py-1 text-sm hover:border-accent"
-          >
-            Закрыть
-          </button>
-        </div>
-        <fieldset className="flex flex-col gap-1">
-          <legend className="mb-1 text-sm text-muted">Аудиовыход</legend>
-          {devices === null && !failed && <p className="text-sm text-muted">Загрузка…</p>}
-          {(devices !== null || failed) &&
-            options.map((o, i) => (
-              <label key={o.value ?? "__default"} className="flex cursor-pointer items-center gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="audio-device"
-                  checked={audioDevice === o.value}
-                  // Одна остановка Tab на группу: отмеченная, а без отмеченной — первая (как в `tabStops`).
-                  tabIndex={(checkedIdx === -1 ? i === 0 : i === checkedIdx) ? 0 : -1}
-                  onChange={() => {
-                    void selectAudioDevice(o.value);
-                  }}
-                  className="accent-accent"
-                />
-                <span className="min-w-0 flex-1 truncate">{o.label}</span>
-                {o.note && <span className="text-xs text-muted">{o.note}</span>}
-              </label>
-            ))}
-        </fieldset>
-        <SectionsSettings />
-        <OtherSettings />
+  /**
+   * Стрелки в группе аудиовыходов только переводят фокус: устройство переключается пробелом или кликом.
+   * Иначе каждое нажатие стрелки сразу перестраивало бы аудиовыход.
+   */
+  const onRadioKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    e.preventDefault();
+    const radios = [...(e.currentTarget.closest("fieldset")?.querySelectorAll<HTMLInputElement>("input[type=radio]") ?? [])];
+    const next = radios[(radios.indexOf(e.currentTarget) + step + radios.length) % radios.length];
+    if (next) {
+      e.currentTarget.tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    }
+  };
+
+  return (
+    <Modal labelledBy="settings-title" onClose={onClose} className="w-96">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 id="settings-title" className="text-base font-semibold">
+          Настройки
+        </h2>
+        <button
+          type="button"
+          data-autofocus
+          onClick={onClose}
+          className="cursor-pointer rounded border border-border bg-panel-2 px-2 py-1 text-sm hover:border-accent"
+        >
+          Закрыть
+        </button>
       </div>
-    </div>,
-    document.body,
+      <fieldset className="flex flex-col gap-1">
+        <legend className="mb-1 text-sm text-muted">Аудиовыход</legend>
+        {devices === null && !failed && <p className="text-sm text-muted">Загрузка…</p>}
+        {(devices !== null || failed) &&
+          options.map((o, i) => (
+            <label key={o.value ?? "__default"} className="flex cursor-pointer items-center gap-2 text-sm">
+              <input
+                type="radio"
+                name="audio-device"
+                checked={audioDevice === o.value}
+                // Одна остановка Tab на группу: отмеченная, а без отмеченной — первая.
+                tabIndex={(checkedIdx === -1 ? i === 0 : i === checkedIdx) ? 0 : -1}
+                onKeyDown={onRadioKeyDown}
+                onChange={() => {
+                  void selectAudioDevice(o.value);
+                }}
+                className="accent-accent"
+              />
+              <span className="min-w-0 flex-1 truncate">{o.label}</span>
+              {o.note && <span className="text-xs text-muted">{o.note}</span>}
+            </label>
+          ))}
+      </fieldset>
+      <SectionsSettings />
+      <OtherSettings />
+    </Modal>
   );
 }

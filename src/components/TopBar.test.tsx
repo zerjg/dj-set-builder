@@ -119,6 +119,20 @@ describe("TopBar", () => {
     expect(screen.getByRole("button", { name: /Название сета/ })).toHaveFocus();
   });
 
+  it("Enter и blur до перерисовки (WebView2): setSetName один раз", async () => {
+    const spy = vi.fn(originalSetSetName);
+    useSetStore.setState({ setSetName: spy });
+    render(<TopBar />);
+    const input = await startEdit();
+    fireEvent.change(input, { target: { value: "Новое" } });
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(useSetStore.getState().setName).toBe("Новое");
+  });
+
   it("IME: Enter/Esc во время композиции не завершают редактирование", async () => {
     render(<TopBar />);
     const input = await startEdit();

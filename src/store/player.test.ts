@@ -77,11 +77,11 @@ describe("player store", () => {
     expect(seek).toHaveBeenCalledWith(60);
   });
 
-  it("PLY-10: ⏸ во время загрузки — playerStop; seekCurrent — playerSeek", async () => {
+  it("PLY-10: ⏸ во время загрузки — playerToggle (трек остаётся на паузе); seekCurrent — playerSeek", async () => {
     usePlayerStore.setState({ trackId: "a", loading: true });
     await usePlayerStore.getState().togglePlay("a");
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(toggle).not.toHaveBeenCalled();
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
     await usePlayerStore.getState().seekCurrent(9);
     expect(seek).toHaveBeenCalledWith(9);
   });

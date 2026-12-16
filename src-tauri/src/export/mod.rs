@@ -59,6 +59,29 @@ type SectionTracks<'a> = (usize, &'a Section, Vec<&'a Track>);
 fn error(message: impl Into<String>) -> AppError {
     AppError::new(AppErrorCode::Io, message)
 }
+/// EXP-02: предел длины имени в символах.
+const NAME_MAX_CHARS: usize = 100;
+/// EXP-02: предел длины имени в байтах UTF-8 после разложения (NFD). macOS хранит имена в NFD
+/// с пределом 255 байт: кириллица «й» занимает там 4 байта. Запас — на префикс секции, суффикс и расширение.
+const NAME_MAX_NFD_BYTES: usize = 200;
+
+/// Обрезка по символам и по байтам в NFD, без разрыва символа.
+fn truncate_name(s: &str) -> String {
+    use unicode_normalization::char::decompose_canonical;
+    let mut bytes = 0;
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        let mut len = 0;
+        decompose_canonical(c, |d| len += d.len_utf8());
+        if i >= NAME_MAX_CHARS || bytes + len > NAME_MAX_NFD_BYTES {
+            break;
+        }
+        bytes += len;
+        out.push(c);
+    }
+    out
+}
+
 pub(crate) fn clean_name(name: &str) -> String {
     let s: String = name
         .chars()
@@ -69,8 +92,8 @@ pub(crate) fn clean_name(name: &str) -> String {
                 c
             }
         })
-        .take(100)
         .collect();
+    let s = truncate_name(&s);
     let s = s.trim_end_matches([' ', '.']);
     let s = if s.is_empty() { "Set" } else { s };
     let stem = s.split('.').next().unwrap_or(s).to_ascii_uppercase();
@@ -80,10 +103,7 @@ pub(crate) fn clean_name(name: &str) -> String {
             && matches!(stem.as_bytes()[3], b'1'..=b'9'));
     if reserved {
         let split = s.find('.').unwrap_or(s.len());
-        let mut result = format!("{}_{}", &s[..split], &s[split..]);
-        if result.chars().count() > 100 {
-            result = result.chars().take(100).collect();
-        }
+        let result = truncate_name(&format!("{}_{}", &s[..split], &s[split..]));
         result.trim_end_matches([' ', '.']).to_owned()
     } else {
         s.to_owned()
@@ -694,6 +714,10 @@ mod tests {
         );
         assert_eq!(clean_name("a/b: ."), "a_b_");
         assert_eq!(clean_name("..."), "Set");
+        // «й» в NFD — 4 байта: 100 символов дали бы 400 байт, предел — 200.
+        let long = clean_name(&"й".repeat(100));
+        assert_eq!(long.chars().count(), 50);
+        assert_eq!(clean_name(&"ж".repeat(150)).chars().count(), 100);
     }
     #[test]
     fn unavailable_library_allows_external_destination_but_blocks_nested() {

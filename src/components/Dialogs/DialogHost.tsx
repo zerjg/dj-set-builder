@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { BUTTON, Modal, PRIMARY_BUTTON } from "@/components/Dialogs/Modal";
+import { BUTTON, PRIMARY_BUTTON } from "@/components/Dialogs/buttons";
+import { Modal } from "@/components/Dialogs/Modal";
 import { useDialogsStore, type RelinkRequest } from "@/store/dialogs";
 
 function RelinkDialog({ request }: { request: RelinkRequest }) {

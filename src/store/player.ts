@@ -146,12 +146,8 @@ export const usePlayerStore = create<PlayerStoreState>()((set, get) => {
 
     togglePlay: async (id) => {
       const s = get();
-      // PLY-10: пока трек загружается, ⏸ отменяет загрузку.
-      if (s.trackId === id && s.loading) {
-        stopRequested = true;
-        await run(() => commands.playerStop());
-      }
-      else if (s.trackId === id) await run(() => commands.playerToggle());
+      // PLY-10: пока трек загружается, ⏸ отменяет загрузку; Rust оставляет трек текущим на паузе.
+      if (s.trackId === id) await run(() => commands.playerToggle());
       else await run(() => commands.playerPlay(id, 0));
     },
 
