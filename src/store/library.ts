@@ -53,6 +53,8 @@ export interface LibraryState {
   chooseRoot: () => Promise<void>;
   /** LIB-06: повторное сканирование текущего корня. */
   rescan: () => Promise<void>;
+  /** SES-07: открыть корень из загруженной сессии с её раскрытыми папками. */
+  openRoot: (root: string, expandedFolders: string[]) => Promise<void>;
   /** Скрыть плашку ошибки (при уже загруженной библиотеке или после сбоя диалога). */
   dismissError: () => void;
   applyScan: (scan: LibraryScan) => void;
@@ -175,7 +177,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     }));
   };
 
-  const runScan = async (root: string): Promise<void> => {
+  /** `expanded` — раскрытые папки, которые нужно применить после сканирования (импорт сессии). */
+  const runScan = async (root: string, expanded?: string[]): Promise<void> => {
     const scanId = get().lastScanId + 1;
     // Корень, дерево и раскрытие не трогаем до ответа: при ошибке текущая библиотека остаётся.
     set({ lastScanId: scanId, pendingScanId: scanId, pendingChanged: [], status: "scanning", error: null, errorWhileUnavailable: false });
@@ -203,6 +206,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     const deferred = get().pendingChanged.filter((c) => c.scanId === scan.scanId);
     set({ pendingScanId: null, pendingChanged: [] });
     applyScanNow(scan);
+    if (expanded !== undefined) set({ expandedFolders: pruneExpanded(expanded, scan.tree), listState: null });
     let keepTree = scan.tree;
     for (const evt of deferred) {
       applyChangedNow(evt, false);
@@ -267,6 +271,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         const { root } = get();
         if (root === null) return;
         await runScan(root);
+      }),
+    openRoot: (root, expandedFolders) =>
+      exclusive(async () => {
+        await runScan(root, expandedFolders);
       }),
     applyScan: (scan) => {
       applyScanNow(scan);

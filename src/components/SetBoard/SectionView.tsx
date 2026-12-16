@@ -46,7 +46,7 @@ export function SectionView({ section, index, tracks, onToggle }: Props) {
           )}
           {entries.map((entry, entryIndex) => <div key={entry.entryId}>
             <DropZone id={`section-insert:${entry.entryId}`} data={{ kind: "section", section: section.id, index: entryIndex }} className="border-t-2 border-transparent">
-            <TrackRow id={entry.trackId} track={tracks[entry.trackId]} accentColor={color} selected={selected === entry.entryId} onSelect={() => select({ list: "set", entryId: entry.entryId })} onRemove={() => removeEntry("set", entry.entryId)} dragData={{ kind: "set", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
+            <TrackRow id={entry.trackId} track={tracks[entry.trackId]} accentColor={color} selected={selected === entry.entryId} onSelect={() => select({ list: "set", entryId: entry.entryId })} relinkable onRemove={() => removeEntry("set", entry.entryId)} dragData={{ kind: "set", ids: [entry.trackId], entryId: entry.entryId, label: trackDisplayName(tracks[entry.trackId], entry.trackId) }} /></DropZone>
           </div>)}
         </DropZone>
       )}

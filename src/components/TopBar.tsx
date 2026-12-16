@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, GearIcon, PencilIcon, VolumeIcon } from "@/components/icons";
 import { ExportDialog } from "@/components/ExportDialog/ExportDialog";
+import { FileMenu } from "@/components/FileMenu";
 import { SettingsDialog } from "@/components/Settings/SettingsDialog";
 import { setTotalDuration } from "@/lib/duration";
 import { formatDuration } from "@/lib/format";
@@ -104,6 +105,7 @@ export function TopBar() {
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-6 border-b border-border bg-panel px-3">
+      <FileMenu />
       <SetNameEditor />
       <div className="text-sm text-muted" title="Общая длительность сета">
         Σ <span className="text-text tabular-nums">{formatDuration(total)}</span>

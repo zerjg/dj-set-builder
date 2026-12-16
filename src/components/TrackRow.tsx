@@ -3,6 +3,7 @@ import { memo } from "react";
 import { CloseIcon, GripIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { Waveform } from "@/components/Waveform";
 import { formatDuration } from "@/lib/format";
+import { findInLibrary, pickFileFor } from "@/lib/relink";
 import { trackDisplayName } from "@/lib/trackDisplay";
 import { usePlayerStore } from "@/store/player";
 import type { Track, TrackId } from "@/types";
@@ -30,9 +31,11 @@ export interface TrackRowProps {
   selected?: boolean;
   /** TRK-09: клик по названию выделяет строку. */
   onSelect?: () => void;
+  /** SES-08: у пропавшего файла показываются «Указать файл…» и «Найти в библиотеке» (плейлист и сет). */
+  relinkable?: boolean;
 }
 
-function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, dragData, selected = false, onSelect }: TrackRowProps) {
+function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, dragData, selected = false, onSelect, relinkable = false }: TrackRowProps) {
   const name = trackDisplayName(track, id);
   const duration = track?.duration;
   const isCurrent = usePlayerStore((s) => s.trackId === id);
@@ -44,14 +47,14 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, d
   return (
     <div
       data-selected={selected || undefined}
-      className={`group flex flex-col gap-1 px-2 py-1 ${isMissing ? "opacity-50" : ""} ${selected ? "outline-2 -outline-offset-2 outline-accent" : ""}`}
+      className={`group flex flex-col gap-1 px-2 py-1 ${selected ? "outline-2 -outline-offset-2 outline-accent" : ""}`}
       style={{
         height: TRACK_ROW_HEIGHT,
         paddingLeft: 8 + indent,
         ...(accentColor ? { borderLeft: `3px solid ${accentColor}`, backgroundColor: `${accentColor}18` } : null),
       }}
     >
-      <div className="flex h-5 items-center gap-2">
+      <div className={`flex h-5 items-center gap-2 ${isMissing ? "opacity-50" : ""}`}>
         {dragData ? <DragHandle data={dragData} onSelect={onSelect} selected={selected}><GripIcon className="h-4 w-4 shrink-0 text-muted" /><span className="min-w-0 truncate text-sm" title={track?.path ?? id}>{name}</span></DragHandle> : <GripIcon className="h-4 w-4 shrink-0 cursor-grab text-muted" />}
         <button
           type="button"
@@ -98,7 +101,20 @@ function TrackRowImpl({ id, track, indent = 0, onRemove, accentColor, missing, d
           </button>
         )}
       </div>
-      {isMissing ? <div className="h-7 rounded bg-panel-2" aria-label="Дорожка недоступна" /> : <Waveform id={id} duration={duration} progressColor={accentColor} label={name} inset={16 + indent + (accentColor ? 3 : 0)} />}
+      {isMissing ? (
+        relinkable ? (
+          <div className="flex h-7 items-center gap-2 rounded bg-panel-2 px-2 text-xs">
+            <button type="button" onClick={() => void pickFileFor(id)} className="cursor-pointer rounded px-1 text-accent hover:underline">
+              Указать файл…
+            </button>
+            <button type="button" onClick={() => void findInLibrary(id)} className="cursor-pointer rounded px-1 text-accent hover:underline">
+              Найти в библиотеке
+            </button>
+          </div>
+        ) : (
+          <div className="h-7 rounded bg-panel-2" aria-label="Дорожка недоступна" />
+        )
+      ) : <Waveform id={id} duration={duration} progressColor={accentColor} label={name} inset={16 + indent + (accentColor ? 3 : 0)} />}
     </div>
   );
 }

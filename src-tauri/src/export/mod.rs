@@ -59,7 +59,7 @@ type SectionTracks<'a> = (usize, &'a Section, Vec<&'a Track>);
 fn error(message: impl Into<String>) -> AppError {
     AppError::new(AppErrorCode::Io, message)
 }
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| {

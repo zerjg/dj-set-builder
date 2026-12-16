@@ -92,6 +92,8 @@ describe("TopBar", () => {
     const user = userEvent.setup();
     render(<TopBar />);
     await user.tab();
+    expect(screen.getByRole("button", { name: "Файл" })).toHaveFocus();
+    await user.tab();
     expect(screen.getByRole("button", { name: /Название сета/ })).toHaveFocus();
     await user.keyboard(key);
     expect(screen.getByRole("textbox", { name: "Название сета" })).toHaveFocus();
@@ -99,6 +101,7 @@ describe("TopBar", () => {
 
   it("Tab по шапке не открывает редактирование", async () => {
     render(<TopBar />);
+    await userEvent.tab();
     await userEvent.tab();
     expect(screen.getByRole("button", { name: /Название сета/ })).toHaveFocus();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();

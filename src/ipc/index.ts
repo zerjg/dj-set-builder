@@ -32,6 +32,8 @@ export type {
   ExportFormat,
   Session_Deserialize as Session,
   SessionLoad_Serialize as SessionLoad,
+  MenuAction,
+  MenuActionEvent,
   SessionSettings_Deserialize as SessionSettings,
   SessionUi,
 } from "./bindings";

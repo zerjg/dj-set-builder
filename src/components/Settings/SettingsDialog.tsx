@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { commands } from "@/ipc";
-import type { AudioDevice } from "@/ipc";
+import type { AudioDevice, ExportStructure } from "@/ipc";
+import { revealSessionFile } from "@/lib/session";
 import { errorMessage } from "@/lib/errors";
 import { useSetStore } from "@/store/set";
 import { useSettingsStore } from "@/store/settings";
@@ -84,11 +85,53 @@ function SectionsSettings() {
   );
 }
 
+/** CFG-03, CFG-04: структура экспорта по умолчанию, файл сессии, кэш дорожек. */
+function OtherSettings() {
+  const structure = useSettingsStore((s) => s.exportStructure);
+  const setStructure = useSettingsStore((s) => s.setExportStructure);
+  const [clearing, setClearing] = useState(false);
+  const clearCache = async () => {
+    setClearing(true);
+    try {
+      await commands.clearPeaksCache();
+      pushToast({ message: "Кэш дорожек очищен" });
+    } catch (e) {
+      pushToast({ kind: "error", message: errorMessage(e, "Не удалось очистить кэш дорожек") });
+    } finally {
+      setClearing(false);
+    }
+  };
+  return (
+    <div className="mt-4 flex flex-col gap-2 text-sm">
+      <label className="flex items-center gap-2">
+        <span className="text-muted">Структура экспорта</span>
+        <select
+          value={structure}
+          onChange={(e) => setStructure(e.target.value as ExportStructure)}
+          className="rounded border border-border bg-panel-2 p-1"
+        >
+          <option value="full">Весь сет</option>
+          <option value="sections">По секциям</option>
+          <option value="both">Оба варианта</option>
+        </select>
+      </label>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" onClick={() => void revealSessionFile()} className="cursor-pointer text-accent hover:underline">
+          Показать файл сессии
+        </button>
+        <button type="button" disabled={clearing} onClick={() => void clearCache()} className="cursor-pointer text-accent hover:underline disabled:cursor-default disabled:opacity-50">
+          Очистить кэш дорожек
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export interface SettingsDialogProps {
   onClose: () => void;
 }
 
-/** CFG-01, CFG-02 (SET-09). Остальные настройки — этапы 6–7. */
+/** CFG-01…04. */
 export function SettingsDialog({ onClose }: SettingsDialogProps) {
   const audioDevice = useSettingsStore((s) => s.audioDevice);
   const selectAudioDevice = useSettingsStore((s) => s.selectAudioDevice);
@@ -192,6 +235,7 @@ export function SettingsDialog({ onClose }: SettingsDialogProps) {
             ))}
         </fieldset>
         <SectionsSettings />
+        <OtherSettings />
       </div>
     </div>,
     document.body,
