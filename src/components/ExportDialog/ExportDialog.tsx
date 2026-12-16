@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
+import { Modal } from "@/components/Dialogs/Modal";
 import { commands } from "@/ipc";
 import type { ExportFormat, ExportReport, ExportRequest, ExportStructure } from "@/ipc";
 import { errorMessage } from "@/lib/errors";
@@ -20,9 +20,6 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ExportReport | null>(null);
   const [pending, setPending] = useState<ExportRequest | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { closeRef.current?.focus(); }, []);
   const pick = async () => {
     setBusy(true); setError(null);
     try { const selected = await commands.pickExportDirectory(); if (selected) setDirectory(selected); }
@@ -50,19 +47,9 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       sections, tracks, overwrite: false, withTracks, relativePaths,
     });
   };
-  return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50">
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="export-title" className="w-[32rem] max-w-[90vw] rounded border border-border bg-panel p-4 shadow-xl"
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && !busy) { e.stopPropagation(); onClose(); }
-          if (e.key === "Tab") {
-            const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), input:not(:disabled)') ?? [])];
-            if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items.at(-1)?.focus(); }
-            else if (!e.shiftKey && document.activeElement === items.at(-1)) { e.preventDefault(); items[0]?.focus(); }
-          }
-        }}>
-        <div className="mb-4 flex justify-between"><h2 id="export-title" className="font-semibold">Экспорт</h2><button ref={closeRef} type="button" disabled={busy} onClick={onClose} aria-label="Закрыть">✕</button></div>
+  return (
+    <Modal labelledBy="export-title" onClose={() => { if (!busy) onClose(); }} className="w-[32rem]">
+        <div className="mb-4 flex justify-between"><h2 id="export-title" className="font-semibold">Экспорт</h2><button type="button" data-autofocus disabled={busy} onClick={onClose} aria-label="Закрыть">✕</button></div>
         {pending && report ? <div>
           <p>Следующие файлы уже существуют. Перезаписать?</p>
           <ul className="my-3 max-h-40 overflow-auto text-sm">{report.conflicts.map((p) => <li key={p} className="break-all">{p}</li>)}</ul>
@@ -97,7 +84,6 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
           <button type="button" disabled={!directory || busy} onClick={start} className="rounded bg-accent px-3 py-1 text-black disabled:opacity-50">{busy ? "Подождите…" : "Экспортировать"}</button>
         </div>}
-      </div>
-    </div>, document.body,
+    </Modal>
   );
 }

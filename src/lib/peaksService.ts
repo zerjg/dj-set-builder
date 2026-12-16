@@ -133,6 +133,9 @@ const sameSet = (a: ReadonlySet<string> | null, ids: readonly string[]) => {
   return ids.every((id) => a.has(id));
 };
 
+/** Подряд неудачных фоновых запросов. */
+let backgroundAttempts = 0;
+
 function sendBackground(ids: readonly string[]) {
   const set = new Set(ids);
   sendingBackground = set;
@@ -140,10 +143,18 @@ function sendBackground(ids: readonly string[]) {
   const fail = (e: unknown) => {
     if (sendingBackground === set) sendingBackground = null;
     logFailure("request_peaks(background)", e);
+    // Повтор того же набора через интервал, если новый не пришёл; не больше `MAX_ATTEMPTS` подряд.
+    if (backgroundAttempts < MAX_ATTEMPTS) {
+      backgroundAttempts++;
+      setTimeout(() => {
+        if (pendingBackground === null && lastBackground !== set && sendingBackground === null) requestBackground(ids);
+      }, BACKGROUND_INTERVAL_MS);
+    }
   };
   try {
     commands.requestPeaks([...ids], "background").then(() => {
       // Набор запоминается только после успешного ответа IPC.
+      backgroundAttempts = 0;
       if (sendingBackground === set) {
         lastBackground = set;
         sendingBackground = null;
@@ -258,6 +269,7 @@ export function resetForTests(): void {
   active = null;
   eventsReady = false;
   attempts.clear();
+  backgroundAttempts = 0;
   lastBackground = null;
   sendingBackground = null;
   pendingBackground = null;

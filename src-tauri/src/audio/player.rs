@@ -37,6 +37,9 @@ const DEVICE_POLL_MAX: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMEOUT_MESSAGE: &str = "Аудиодвижок не отвечает";
 
+/// Движок не ответил за `REPLY_TIMEOUT`.
+struct TimedOut;
+
 /// Управляющий дескриптор движка (состояние Tauri).
 #[derive(Clone)]
 pub struct PlayerHandle {
@@ -51,6 +54,16 @@ impl PlayerHandle {
         T: Send + 'static,
         F: FnOnce(&mut Core) -> Result<T, AppError> + Send + 'static,
     {
+        self.call_timed(f)
+            .unwrap_or_else(|TimedOut| Err(AppError::new(AppErrorCode::Internal, TIMEOUT_MESSAGE)))
+    }
+
+    /// Как `call`, но таймаут ответа — отдельный результат, а не ошибка с текстом.
+    fn call_timed<T, F>(&self, f: F) -> Result<Result<T, AppError>, TimedOut>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Core) -> Result<T, AppError> + Send + 'static,
+    {
         let (rtx, rrx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
@@ -60,18 +73,20 @@ impl PlayerHandle {
             }
             let _ = rtx.send(f(core));
         });
-        self.tx.send(job).map_err(|_| engine_unavailable())?;
+        if self.tx.send(job).is_err() {
+            return Ok(Err(engine_unavailable()));
+        }
         match rrx.recv_timeout(REPLY_TIMEOUT) {
-            Ok(r) => r,
+            Ok(r) => Ok(r),
             Err(RecvTimeoutError::Timeout) => {
                 cancelled.store(true, Ordering::SeqCst);
-                Err(AppError::new(AppErrorCode::Internal, TIMEOUT_MESSAGE))
+                Err(TimedOut)
             }
             // Задача была принята, но ответа нет: она запаниковала (движок перехватил панику).
-            Err(RecvTimeoutError::Disconnected) => Err(AppError::new(
+            Err(RecvTimeoutError::Disconnected) => Ok(Err(AppError::new(
                 AppErrorCode::Internal,
                 "Ошибка воспроизведения",
-            )),
+            ))),
         }
     }
 
@@ -80,14 +95,16 @@ impl PlayerHandle {
         let id_begin = id.clone();
         let req = self.call(move |c| Ok(c.begin_load(&id_begin, position)))?;
         let prepared = RodioBackend::prepare(&id, position);
-        let result = self.call(move |c| c.finish_load(req, &id, position, prepared));
-        if matches!(&result, Err(e) if e.message == TIMEOUT_MESSAGE) {
-            // Ответ не дождались: задача отменена, а `loading` иначе остался бы навсегда.
-            let _ = self
-                .tx
-                .send(Box::new(move |c: &mut Core| c.cancel_load(req)));
+        match self.call_timed(move |c| c.finish_load(req, &id, position, prepared)) {
+            Ok(result) => result,
+            Err(TimedOut) => {
+                // Ответ не дождались: задача отменена, а `loading` иначе остался бы навсегда.
+                let _ = self
+                    .tx
+                    .send(Box::new(move |c: &mut Core| c.cancel_load(req)));
+                Err(AppError::new(AppErrorCode::Internal, TIMEOUT_MESSAGE))
+            }
         }
-        result
     }
 
     fn toggle(&self) -> Result<(), AppError> {

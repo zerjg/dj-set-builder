@@ -38,6 +38,16 @@ afterEach(() => {
 });
 
 describe("peaksService", () => {
+  it("сбой фонового запроса повторяется через интервал, не больше трёх раз подряд", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    req.mockRejectedValue(new Error("ipc"));
+    svc.requestBackground(["a"]);
+    expect(req).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(svc.BACKGROUND_INTERVAL_MS);
+    expect(req).toHaveBeenCalledTimes(1 + svc.MAX_ATTEMPTS);
+    spy.mockRestore();
+  });
+
   it("батчит видимые за кадр в один вызов", () => {
     svc.requestVisible("a");
     svc.requestVisible("b");

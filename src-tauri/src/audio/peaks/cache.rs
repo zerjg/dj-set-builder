@@ -29,10 +29,20 @@ pub fn fnv1a64(parts: &[&[u8]]) -> u64 {
     h
 }
 
+/// Путь в форме для ключа: на Windows файловая система не различает регистр, и один файл может
+/// прийти с разным регистром (библиотека, Explorer, сессия).
+fn key_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        std::borrow::Cow::Owned(path.to_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
 /// Ключ кэша по пути и снимку файла (размер, mtime).
 pub fn key_for(path: &str, size: u64, mtime_nanos: u128) -> u64 {
     fnv1a64(&[
-        path.as_bytes(),
+        key_path(path).as_bytes(),
         &[0],
         &size.to_le_bytes(),
         &mtime_nanos.to_le_bytes(),
@@ -78,7 +88,8 @@ pub fn decode(bytes: &[u8], expected_path: &str) -> Option<(Vec<i8>, f64)> {
     let rest = &rest[4..];
     let path = rest.get(..plen)?;
     let data = &rest[plen..];
-    if path != expected_path.as_bytes() || data.len() != DATA_LEN {
+    let same_path = std::str::from_utf8(path).is_ok_and(|p| key_path(p) == key_path(expected_path));
+    if !same_path || data.len() != DATA_LEN {
         return None;
     }
     if !dur.is_finite() || dur < 0.0 {
