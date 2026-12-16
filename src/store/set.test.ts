@@ -40,4 +40,19 @@ describe("set store", () => {
     useSetStore.getState().setSetName("   ");
     expect(useSetStore.getState().setName).toBe("Новый сет");
   });
+
+  it("SET-09: названия и цвета секций, сброс по умолчанию не трогает записи и сворачивание", () => {
+    const store = useSetStore.getState();
+    store.insertTracks("peak", ["а"]);
+    store.setSectionCollapsed("peak", true);
+    store.renameSection("peak", "  Пик ");
+    store.renameSection("peak", "   ");
+    store.setSectionColor("peak", "#abcdef");
+    store.setSectionColor("peak", "red");
+    let peak = useSetStore.getState().sections[4];
+    expect([peak?.name, peak?.color]).toEqual(["Пик", "#ABCDEF"]);
+    useSetStore.getState().resetSectionAppearance();
+    peak = useSetStore.getState().sections[4];
+    expect([peak?.name, peak?.color, peak?.collapsed, peak?.entries.length]).toEqual(["Peak", "#E0245E", true, 1]);
+  });
 });

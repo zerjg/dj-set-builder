@@ -1,5 +1,6 @@
 import { commands, events, type Session, type SessionLoad } from "@/ipc";
 import { errorMessage } from "@/lib/errors";
+import { clearHistory } from "@/store/history";
 import { useLibraryStore } from "@/store/library";
 import { usePlayerStore } from "@/store/player";
 import { usePlaylistStore } from "@/store/playlist";
@@ -63,6 +64,8 @@ function restore({ session, notice, readOnly }: SessionLoad) {
   if (session.settings.audioDevice !== null) {
     void useSettingsStore.getState().selectAudioDevice(session.settings.audioDevice);
   }
+  // DEL-03: история не сохраняется между запусками; загруженная сессия — исходное состояние.
+  clearHistory();
 }
 
 export async function initializeSession(): Promise<void> {

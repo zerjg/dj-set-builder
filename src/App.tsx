@@ -5,7 +5,9 @@ import { PlaylistPanel } from "@/components/PlaylistPanel/PlaylistPanel";
 import { SetBoard } from "@/components/SetBoard/SetBoard";
 import { Toaster } from "@/components/Toaster";
 import { TopBar } from "@/components/TopBar";
+import { installHotkeys } from "@/lib/hotkeys";
 import * as peaksService from "@/lib/peaksService";
+import { startHistory } from "@/store/history";
 import { useLibraryStore } from "@/store/library";
 import { usePlayerStore } from "@/store/player";
 
@@ -32,6 +34,14 @@ export default function App() {
     return () => {
       player.dispose();
       peaks.dispose();
+    };
+  }, []);
+  useEffect(() => {
+    const stopHistory = startHistory();
+    const removeHotkeys = installHotkeys();
+    return () => {
+      stopHistory();
+      removeHotkeys();
     };
   }, []);
   return (
