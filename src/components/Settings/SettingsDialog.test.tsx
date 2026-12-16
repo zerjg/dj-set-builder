@@ -49,7 +49,7 @@ describe("SettingsDialog", () => {
     checked.focus();
     await userEvent.tab();
     expect(screen.getByLabelText("Цвет секции 0")).toHaveFocus();
-    const reset = screen.getByRole("button", { name: "Сбросить по умолчанию" });
+    const reset = screen.getByRole("button", { name: "Очистить кэш дорожек" });
     reset.focus();
     await userEvent.tab();
     expect(screen.getByRole("button", { name: "Закрыть" })).toHaveFocus();

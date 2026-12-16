@@ -58,6 +58,8 @@ pub struct ExpandedPaths {
 #[tauri_specta(event_name = "session:close-requested")]
 pub struct SessionCloseRequested;
 
+pub mod files;
+
 use crate::library::{meta, path, scan};
 use crate::model::{SectionId, TrackSource, TrackStatus};
 use std::collections::HashSet;
@@ -350,32 +352,45 @@ fn load(path: &Path) -> Result<SessionLoad, AppError> {
         });
     }
     if let Some(session) = &mut session {
-        if session
-            .library_root
-            .as_deref()
-            .is_some_and(|root| inside(path, Path::new(root)))
-        {
-            session.library_root = None;
-            session.ui.expanded_folders.clear();
-            let message = "Сохранённая папка библиотеки содержит файл сессии. Выберите другую папку с музыкой.";
+        if let Some(message) = reset_root_inside(session, path) {
             notice = Some(match notice {
                 Some(previous) => format!("{previous} {message}"),
                 None => message.into(),
             });
         }
-        for track in session.tracks.values_mut() {
-            track.status = if Path::new(&track.path).is_file() {
-                TrackStatus::Ok
-            } else {
-                TrackStatus::Missing
-            };
-        }
+        refresh_statuses(session);
     }
     Ok(SessionLoad {
         session,
         notice,
         read_only,
     })
+}
+
+/// D-23: корень библиотеки, содержащий файл сессии, сбрасывается вместе с раскрытыми папками.
+/// Возвращает текст уведомления, если корень сброшен.
+fn reset_root_inside(session: &mut Session, file: &Path) -> Option<&'static str> {
+    if !session
+        .library_root
+        .as_deref()
+        .is_some_and(|root| inside(file, Path::new(root)))
+    {
+        return None;
+    }
+    session.library_root = None;
+    session.ui.expanded_folders.clear();
+    Some("Сохранённая папка библиотеки содержит файл сессии. Выберите другую папку с музыкой.")
+}
+
+/// SES-08: статус каждого трека по существованию файла.
+fn refresh_statuses(session: &mut Session) {
+    for track in session.tracks.values_mut() {
+        track.status = if Path::new(&track.path).is_file() {
+            TrackStatus::Ok
+        } else {
+            TrackStatus::Missing
+        };
+    }
 }
 
 // Сравниваем и лексически, и через реальные существующие предки, чтобы ссылки не обходили NFR-06.
@@ -588,7 +603,7 @@ mod tests {
     use super::*;
     use crate::model::ExportStructure;
 
-    fn sample() -> Session {
+    pub(super) fn sample() -> Session {
         Session {
             version: SESSION_VERSION,
             created_at: "2026-12-10T00:00:00Z".into(),

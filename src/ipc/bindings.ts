@@ -25,6 +25,18 @@ export const commands = {
 	sessionLoad: (options?: InvokeOptions) => __TAURI_INVOKE<SessionLoad_Serialize>("session_load", undefined, options),
 	sessionSave: (session: Session_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_save", { session }, options),
 	sessionClose: (session: Session_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { session }, options),
+	sessionSaveCopy: (session: Session_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("session_save_copy", { session }, options),
+	/**
+	 * SES-07: выбрать файл, проверить его и сделать рабочей сессией. Текущий `session.json`
+	 * копируется в `session.bak.json` (SES-02). `None` — пользователь отменил выбор.
+	 */
+	sessionImport: (options?: InvokeOptions) => __TAURI_INVOKE<SessionLoad_Serialize | null>("session_import", undefined, options),
+	/** SES-07, CFG-04: показать файл сессии в Finder/Explorer (или его папку, если файла ещё нет). */
+	sessionReveal: (options?: InvokeOptions) => __TAURI_INVOKE<null>("session_reveal", undefined, options),
+	/** SES-08: существует ли файл каждого трека. */
+	checkTracks: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<TrackStatus[]>("check_tracks", { ids }, options),
+	/** SES-08 «Указать файл…»: выбрать музыкальный файл, начиная с папки пропавшего. */
+	pickAudioFile: (near: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_audio_file", { near }, options),
 	pickExportDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_export_directory", undefined, options),
 	exportSet: (req: ExportRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportReport>("export_set", { req }, options),
 };
@@ -33,6 +45,7 @@ export const commands = {
 export const events = {
 	libraryChanged: makeEvent<LibraryChangedEvent_Serialize, LibraryChangedEvent_Deserialize>("library:changed"),
 	libraryMeta: makeEvent<LibraryMetaEvent_Serialize, LibraryMetaEvent_Deserialize>("library:meta"),
+	menuAction: makeEvent<MenuActionEvent, MenuActionEvent>("menu:action"),
 	peaksError: makeEvent<PeaksErrorEvent, PeaksErrorEvent>("peaks:error"),
 	peaksReady: makeEvent<Peaks, Peaks>("peaks:ready"),
 	playerDeviceLost: makeEvent<DeviceLostEvent, DeviceLostEvent>("player:device-lost"),
@@ -237,6 +250,13 @@ export type LibraryScan_Serialize = {
 	root: string,
 	tree: FolderNode,
 	tracks: Track_Serialize[],
+};
+
+/**  Пункт меню «Файл», выбранный в системной строке меню; UI выполняет действие сам. */
+export type MenuAction = "saveCopy" | "import" | "reveal";
+
+export type MenuActionEvent = {
+	action: MenuAction,
 };
 
 /**

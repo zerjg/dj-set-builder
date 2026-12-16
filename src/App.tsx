@@ -1,3 +1,4 @@
+import { DialogHost } from "@/components/Dialogs/DialogHost";
 import { DragDrop } from "@/components/DragDrop/DragDrop";
 import { useEffect } from "react";
 import { LibraryPanel } from "@/components/LibraryPanel/LibraryPanel";
@@ -55,6 +56,7 @@ export default function App() {
         <LibraryPanel />
       </div>
       <Toaster />
+      <DialogHost />
     </div></DragDrop>
   );
 }

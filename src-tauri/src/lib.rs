@@ -2,6 +2,7 @@ mod app_info;
 pub mod audio;
 pub mod export;
 pub mod library;
+mod menu;
 pub mod model;
 pub mod session;
 mod window_guard;
@@ -31,6 +32,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             session::session_load,
             session::session_save,
             session::session_close,
+            session::files::session_save_copy,
+            session::files::session_import,
+            session::files::session_reveal,
+            session::files::check_tracks,
+            session::files::pick_audio_file,
             export::pick_export_directory,
             export::export_set,
         ])
@@ -43,6 +49,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             audio::PlayerEndedEvent,
             audio::DeviceLostEvent,
             session::SessionCloseRequested,
+            menu::MenuActionEvent,
         ])
 }
 
@@ -117,6 +124,7 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app)?;
             audio::init(app.handle());
+            menu::install(app)?;
             // Окно в конфиге скрыто; после восстановления состояния проверяем
             // положение относительно мониторов и показываем (UI-05).
             window_guard::ensure_main_visible(app);
