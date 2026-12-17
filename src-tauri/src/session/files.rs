@@ -11,6 +11,7 @@ use super::{
 };
 use crate::library::{scan, LibraryState};
 use crate::model::{AppError, AppErrorCode, TrackStatus};
+use crate::reveal::Reveal;
 
 enum DialogKind {
     Open,
@@ -183,34 +184,11 @@ fn reveal(file: &Path) -> Result<(), AppError> {
         .parent()
         .ok_or_else(|| error("неизвестная папка сессии"))?;
     std::fs::create_dir_all(dir).map_err(error)?;
-    let mut command;
-    #[cfg(target_os = "macos")]
-    {
-        command = std::process::Command::new("open");
-        if file.is_file() {
-            command.arg("-R").arg(file);
-        } else {
-            command.arg(dir);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command = std::process::Command::new("explorer");
-        if file.is_file() {
-            // Explorer разбирает `/select,"путь"` сам: стандартное экранирование Rust ломает пути с пробелами.
-            command.raw_arg(format!("/select,\"{}\"", file.display()));
-        } else {
-            command.arg(dir);
-        }
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        command = std::process::Command::new("xdg-open");
-        command.arg(dir);
-    }
-    // Explorer возвращает ненулевой код и при успехе: ждём только запуска процесса.
-    command.spawn().map(|_| ()).map_err(error)
+    crate::reveal::reveal(if file.is_file() {
+        Reveal::Select(file)
+    } else {
+        Reveal::Open(dir)
+    })
 }
 
 /// SES-08: существует ли файл каждого трека.

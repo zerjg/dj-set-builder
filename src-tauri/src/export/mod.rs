@@ -463,15 +463,70 @@ pub async fn pick_export_directory(app: tauri::AppHandle) -> Result<Option<Strin
         })
         .transpose()
 }
+/// Что показывает кнопка «Показать в Finder/Explorer» после последнего экспорта (EXP-07).
+#[derive(Default)]
+pub struct ExportState {
+    last: std::sync::Mutex<Option<PathBuf>>,
+}
+
+impl ExportState {
+    fn set(&self, target: Option<PathBuf>) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = target;
+    }
+    fn get(&self) -> Option<PathBuf> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// EXP-07: общий плейлист, если он записан прямо в выбранную папку; иначе папка с плейлистами
+/// (папка секций или папка экспорта с копиями).
+fn reveal_target(directory: &Path, written: &[String]) -> Option<PathBuf> {
+    let first = Path::new(written.first()?);
+    let parent = first.parent()?;
+    // Без префикса `\\?\` от canonicalize на Windows (D-17): Explorer не разбирает его в `/select`.
+    Some(crate::library::path::normalize_path(
+        if parent == directory { first } else { parent },
+    ))
+}
+
 #[tauri::command]
 pub async fn export_set(
     app: tauri::AppHandle,
     req: ExportRequest,
 ) -> Result<ExportReport, AppError> {
     let active_root = app.state::<crate::library::LibraryState>().active_root();
-    tauri::async_runtime::spawn_blocking(move || export(req, active_root))
-        .await
-        .map_err(|e| error(e.to_string()))?
+    let (report, target) = tauri::async_runtime::spawn_blocking(move || {
+        let directory = fs::canonicalize(&req.directory).ok();
+        let report = export(req, active_root)?;
+        let target = directory.and_then(|dir| reveal_target(&dir, &report.written));
+        Ok::<_, AppError>((report, target))
+    })
+    .await
+    .map_err(|e| error(e.to_string()))??;
+    if report.conflicts.is_empty() {
+        app.state::<ExportState>().set(target);
+    }
+    Ok(report)
+}
+
+/// EXP-07: показать результат последнего экспорта в Finder/Explorer.
+#[tauri::command]
+pub async fn export_reveal(app: tauri::AppHandle) -> Result<(), AppError> {
+    let target = app
+        .state::<ExportState>()
+        .get()
+        .ok_or_else(|| AppError::new(AppErrorCode::NotFound, "Экспорт ещё не выполнялся"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !target.exists() {
+            return Err(AppError::new(
+                AppErrorCode::NotFound,
+                format!("Файлы экспорта не найдены: {}", target.display()),
+            ));
+        }
+        crate::reveal::reveal(crate::reveal::Reveal::Select(&target))
+    })
+    .await
+    .map_err(|e| error(e.to_string()))?
 }
 
 #[cfg(test)]
@@ -767,5 +822,125 @@ mod tests {
         let req = fixture(temp.path());
         std::os::unix::fs::symlink(temp.path(), temp.path().join("Сет")).unwrap();
         assert!(export(req, None).is_err());
+    }
+
+    /// Golden-тест содержимого плейлистов (§9.5, §12): метка, длительность, запасное название
+    /// из имени файла, перевод строки ОС, порядок секций.
+    #[test]
+    fn golden_playlist_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut req = fixture(temp.path());
+        let bare_path = temp.path().join("без тегов.flac");
+        fs::write(&bare_path, b"bare").unwrap();
+        let mut bare = req.tracks["a"].clone();
+        bare.id = "b".into();
+        bare.path = bare_path.to_string_lossy().into_owned();
+        bare.title = None;
+        bare.artist = Some("Строка\nс переводом".into());
+        bare.duration = None;
+        req.tracks.insert("b".into(), bare);
+        req.sections.push(Section {
+            id: SectionId::WarmUp,
+            name: "Warm-up".into(),
+            color: "red".into(),
+            collapsed: false,
+            entries: vec![Entry {
+                entry_id: "4".into(),
+                track_id: "b".into(),
+            }],
+        });
+        let report = export(req.clone(), None).unwrap();
+        assert_eq!(report.skipped, 1);
+        let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+        let a = &req.tracks["a"].path;
+        let b = &req.tracks["b"].path;
+        let first = format!("#EXTINF:12,Артист - Название{nl}{a}{nl}");
+        let second = format!("#EXTINF:-1,Строка с переводом - без тегов{nl}{b}{nl}");
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        assert_eq!(
+            read(temp.path().join("Сет.m3u8")),
+            format!("#EXTM3U{nl}{first}{first}{second}")
+        );
+        assert_eq!(
+            read(temp.path().join("Сет").join("1 Opening.m3u8")),
+            format!("#EXTM3U{nl}{first}{first}")
+        );
+        assert_eq!(
+            read(temp.path().join("Сет").join("2 Warm-up.m3u8")),
+            format!("#EXTM3U{nl}{second}")
+        );
+        let bytes = fs::read(temp.path().join("Сет.m3u8")).unwrap();
+        assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "без BOM");
+    }
+
+    /// EXP-02: длинные кириллические названия сета, секций и файлов треков с префиксами
+    /// и расширениями укладываются в предел имени (255 байт UTF-8 в NFD на macOS).
+    #[test]
+    fn long_cyrillic_names_fit_file_name_limit() {
+        use unicode_normalization::UnicodeNormalization;
+        let temp = tempfile::tempdir().unwrap();
+        let mut req = fixture(temp.path());
+        req.set_name = "й".repeat(150);
+        req.sections[1].name = "ё".repeat(150);
+        let long_path = temp.path().join(format!("{}.mp3", "ж".repeat(120)));
+        fs::write(&long_path, b"long").unwrap();
+        let mut long = req.tracks["a"].clone();
+        long.id = "long".into();
+        long.path = long_path.to_string_lossy().into_owned();
+        req.tracks.insert("long".into(), long);
+        req.sections[1].entries.push(Entry {
+            entry_id: "4".into(),
+            track_id: "long".into(),
+        });
+        let base = fs::canonicalize(temp.path()).unwrap();
+        let check = |path: &Path| {
+            for component in path.strip_prefix(&base).unwrap().components() {
+                let name = component.as_os_str().to_str().unwrap();
+                let bytes = name.nfd().collect::<String>().len();
+                assert!(bytes <= 255, "{bytes} байт: {name}");
+            }
+        };
+        for (format, with_tracks) in [(ExportFormat::M3u8, false), (ExportFormat::M3u, true)] {
+            let mut req = req.clone();
+            req.format = format;
+            req.with_tracks = with_tracks;
+            let report = export(req, None).unwrap();
+            assert_eq!(report.written.len(), 2);
+            for playlist in &report.written {
+                let path = Path::new(playlist);
+                assert!(path.is_file());
+                check(path);
+                if with_tracks {
+                    let tracks = path.parent().unwrap().join("Tracks");
+                    for copy in fs::read_dir(tracks).unwrap() {
+                        check(&copy.unwrap().path());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reveal_selects_full_playlist_or_its_folder() {
+        let dir = Path::new("/export");
+        let full = vec![
+            "/export/Сет.m3u".to_owned(),
+            "/export/Сет/1 Opening.m3u".to_owned(),
+        ];
+        assert_eq!(
+            reveal_target(dir, &full),
+            Some(PathBuf::from("/export/Сет.m3u"))
+        );
+        let sections = vec!["/export/Сет/1 Opening.m3u".to_owned()];
+        assert_eq!(
+            reveal_target(dir, &sections),
+            Some(PathBuf::from("/export/Сет"))
+        );
+        let bundle = vec!["/export/Сет - x1/Весь сет.m3u".to_owned()];
+        assert_eq!(
+            reveal_target(dir, &bundle),
+            Some(PathBuf::from("/export/Сет - x1"))
+        );
+        assert_eq!(reveal_target(dir, &[]), None);
     }
 }

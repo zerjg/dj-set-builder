@@ -39,6 +39,8 @@ export const commands = {
 	pickAudioFile: (near: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_audio_file", { near }, options),
 	pickExportDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_export_directory", undefined, options),
 	exportSet: (req: ExportRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportReport>("export_set", { req }, options),
+	/** EXP-07: показать результат последнего экспорта в Finder/Explorer. */
+	exportReveal: (options?: InvokeOptions) => __TAURI_INVOKE<null>("export_reveal", undefined, options),
 };
 
 /** Events */

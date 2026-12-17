@@ -4,6 +4,7 @@ pub mod export;
 pub mod library;
 mod menu;
 pub mod model;
+mod reveal;
 pub mod session;
 mod window_guard;
 
@@ -39,6 +40,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             session::files::pick_audio_file,
             export::pick_export_directory,
             export::export_set,
+            export::export_reveal,
         ])
         .events(collect_events![
             library::LibraryMetaEvent,
@@ -90,6 +92,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(library::LibraryState::new())
         .manage(session::SessionState::default())
+        .manage(export::ExportState::default())
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
