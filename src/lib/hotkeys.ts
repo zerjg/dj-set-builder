@@ -1,5 +1,6 @@
 import { removeSelected } from "@/lib/entryActions";
 import { isEditableTarget } from "@/lib/keyboard";
+import { isMac } from "@/lib/platform";
 import { redo, undo } from "@/store/history";
 import { interpolatedPosition, usePlayerStore } from "@/store/player";
 import { useSelectionStore } from "@/store/selection";
@@ -11,10 +12,6 @@ export const ARROW_SEEK_S = 10;
 const OWN_ARROWS = "input, select, textarea, [role=slider], [role=radiogroup], [role=radio], [role=listbox], [role=tablist], [role=menu], [role=tree]";
 /** Элементы, которые пробел активирует сам. */
 const OWN_SPACE = "button, input, select, [role=button], [role=slider]";
-
-function isMac(): boolean {
-  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-}
 
 function within(target: EventTarget | null, selector: string): boolean {
   return target instanceof Element && target.closest(selector) !== null;
