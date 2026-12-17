@@ -98,9 +98,17 @@ pub fn decode(bytes: &[u8], expected_path: &str) -> Option<(Vec<i8>, f64)> {
     Some((data.iter().map(|b| *b as i8).collect(), dur))
 }
 
+/// Чтение записи. Попадание обновляет время изменения файла: уборка (`trim`) удаляет давно
+/// не использованные записи, а не давно посчитанные (§9.2). Ошибка обновления не мешает чтению.
 pub fn read(dir: &Path, key: u64, path: &str) -> Option<(Vec<i8>, f64)> {
-    let bytes = std::fs::read(file_path(dir, key)).ok()?;
-    decode(&bytes, path)
+    let file = file_path(dir, key);
+    let bytes = std::fs::read(&file).ok()?;
+    let decoded = decode(&bytes, path)?;
+    let _ = std::fs::File::options()
+        .append(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    Some(decoded)
 }
 
 /// Атомарная запись: временный файл + rename.
@@ -120,7 +128,8 @@ fn is_entry(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("peaks")
 }
 
-/// Уборка при запуске: если записей больше `max`, удаляются самые старые по mtime. Возвращает число
+/// Уборка при запуске: если записей больше `max`, удаляются давно не использованные (по mtime, его
+/// обновляет `read`). Возвращает число
 /// удалённых. Ошибки отдельных файлов пропускаются.
 pub fn trim(dir: &Path, max: usize) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -326,6 +335,37 @@ mod tests {
         assert_eq!(l.len(), 2);
         l.clear();
         assert_eq!(l.len(), 0);
+    }
+
+    #[test]
+    fn read_marks_entry_as_recently_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        for k in 0..3u64 {
+            write(dir.path(), k, "/a", 1.0, &sample()).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file_path(dir.path(), k))
+                .unwrap()
+                .set_modified(old + std::time::Duration::from_secs(k))
+                .unwrap();
+        }
+        // Самая старая запись прочитана — уборка удаляет следующую по давности.
+        assert!(read(dir.path(), 0, "/a").is_some());
+        assert_eq!(trim(dir.path(), 2), 1);
+        assert!(file_path(dir.path(), 0).exists());
+        assert!(!file_path(dir.path(), 1).exists());
+        // Промах (чужой путь) время не трогает.
+        let before = std::fs::metadata(file_path(dir.path(), 2))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(read(dir.path(), 2, "/другой").is_none());
+        let after = std::fs::metadata(file_path(dir.path(), 2))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]

@@ -540,7 +540,10 @@ pub async fn session_load(app: tauri::AppHandle) -> Result<SessionLoad, AppError
         if root.as_deref().is_some_and(|r| inside(&file, Path::new(r))) {
             return Err(error("файл сессии находится внутри библиотеки"));
         }
-        load(&file)
+        let loaded = load(&file);
+        // NFR-04: UI загрузился и запросил сессию.
+        crate::perf::startup("сессия прочитана");
+        loaded
     })
     .await
     .map_err(error)?

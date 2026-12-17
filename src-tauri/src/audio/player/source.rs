@@ -155,6 +155,9 @@ impl<S: Source> Iterator for ControlledSource<S> {
         }
         match catch_unwind(AssertUnwindSafe(|| self.inner.next())) {
             Ok(Some(s)) => {
+                if self.counted == 0 {
+                    crate::perf::first_sample();
+                }
                 self.counted += 1;
                 self.phase = (self.phase + 1) % self.channels;
                 if self.counted.is_multiple_of(PUBLISH_EVERY) {

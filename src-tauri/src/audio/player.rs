@@ -176,6 +176,7 @@ fn engine_loop(app: AppHandle, rx: mpsc::Receiver<Job>) {
         if now >= next_tick {
             next_tick = now + TICK;
             guarded(&mut core, |c| c.tick(now));
+            crate::perf::report_play_latency();
             // Ошибка потока ускоряет проверку, но не при отсутствии устройств (там backoff).
             if now >= next_poll || (!no_devices && core.needs_device_check()) {
                 let found = guarded(&mut core, |c| c.check_devices()).unwrap_or(true);
@@ -232,6 +233,7 @@ where
 // Устаревший запрос (новый play/seek/stop пришёл раньше) возвращает код `superseded`: UI его игнорирует.
 #[tauri::command]
 pub async fn player_play(app: AppHandle, id: TrackId, position: f64) -> Result<(), AppError> {
+    crate::perf::play_requested();
     run(&app, move |h| h.open_and_play(id, position)).await
 }
 
