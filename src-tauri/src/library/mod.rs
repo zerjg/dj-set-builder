@@ -214,6 +214,7 @@ pub async fn scan_library(
     root: String,
     scan_id: u32,
 ) -> Result<LibraryScan, AppError> {
+    let started = std::time::Instant::now();
     let app_for_begin = app.clone();
     let (norm, cancel) = tauri::async_runtime::spawn_blocking(move || {
         begin_scan(
@@ -244,6 +245,12 @@ pub async fn scan_library(
     // корня здесь нельзя (UI получает ошибку и сам решает, что делать), поэтому поведение
     // оставлено как есть.
     let scan::ScanResult { tree, tracks, .. } = result;
+    // NFR-01: дерево готово к отправке в UI.
+    eprintln!(
+        "[perf] сканирование: {} файлов, дерево за {}",
+        tracks.len(),
+        crate::perf::ms(started.elapsed())
+    );
     spawn_meta(&app, scan_id, &cancel, tracks.clone());
     watch::spawn(
         norm.clone(),

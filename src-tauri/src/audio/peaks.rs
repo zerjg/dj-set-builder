@@ -165,7 +165,8 @@ pub fn reset(app: &tauri::AppHandle) {
 
 fn worker(sh: Arc<Shared>, first: bool) {
     let visible_only = first && sh.dedicated_visible;
-    set_thread_priority(visible_only);
+    // Единственный воркер (одно ядро) считает и видимые строки: приоритет обычный (NFR-02).
+    set_thread_priority(visible_only || !sh.dedicated_visible);
     loop {
         let (id, prio) = {
             let mut g = lock(&sh.inner);
@@ -343,6 +344,9 @@ pub async fn request_peaks(
     priority: PeaksPriority,
 ) -> Result<(), AppError> {
     let st = state(&app)?;
+    if priority == PeaksPriority::Visible && !ids.is_empty() {
+        crate::perf::first_visible_peaks();
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let sh = &st.0;
         let mut missing = Vec::with_capacity(ids.len());

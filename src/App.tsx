@@ -7,6 +7,7 @@ import { SetBoard } from "@/components/SetBoard/SetBoard";
 import { Toaster } from "@/components/Toaster";
 import { TopBar } from "@/components/TopBar";
 import { installHotkeys } from "@/lib/hotkeys";
+import { keepSubscribed } from "@/lib/subscriptions";
 import * as peaksService from "@/lib/peaksService";
 import { startHistory } from "@/store/history";
 import { useLibraryStore } from "@/store/library";
@@ -14,27 +15,22 @@ import { usePlayerStore } from "@/store/player";
 
 export default function App() {
   useEffect(() => {
-    const { ready, dispose } = useLibraryStore.getState().init();
-    let active = true;
-    ready.then(() => {
-      if (!active) return;
+    // Отказ подписки уже залогирован; подписки повторяются с паузой, а до того плеер и дорожки —
+    // заглушки (§8.3).
+    const stopLibrary = keepSubscribed(() => useLibraryStore.getState().init(), () => {
       const { root, tree, rescan } = useLibraryStore.getState();
-      if (root !== null && tree === null) return rescan();
-    }).catch(() => undefined);
+      if (root !== null && tree === null) rescan().catch(() => undefined);
+    });
+    const stopPlayer = keepSubscribed(() => usePlayerStore.getState().init());
+    const stopPeaks = keepSubscribed(() => {
+      const peaks = peaksService.init();
+      peaks.ready.catch((e: unknown) => console.error("Не удалось подписаться на пики", e));
+      return peaks;
+    });
     return () => {
-      active = false;
-      dispose();
-    };
-  }, []);
-  useEffect(() => {
-    const player = usePlayerStore.getState().init();
-    const peaks = peaksService.init();
-    // Отказ подписки уже залогирован; плеер и дорожки остаются заглушками.
-    player.ready.catch(() => undefined);
-    peaks.ready.catch((e: unknown) => console.error("Не удалось подписаться на пики", e));
-    return () => {
-      player.dispose();
-      peaks.dispose();
+      stopLibrary();
+      stopPlayer();
+      stopPeaks();
     };
   }, []);
   useEffect(() => {

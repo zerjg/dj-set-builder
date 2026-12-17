@@ -4,6 +4,7 @@ pub mod export;
 pub mod library;
 mod menu;
 pub mod model;
+mod perf;
 mod reveal;
 pub mod session;
 mod window_guard;
@@ -74,6 +75,7 @@ fn export_ts(builder: &Builder<tauri::Wry>) -> Result<(), Box<dyn std::error::Er
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    perf::init();
     let builder = specta_builder();
 
     #[cfg(debug_assertions)]
