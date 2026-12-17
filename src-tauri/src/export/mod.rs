@@ -922,25 +922,18 @@ mod tests {
 
     #[test]
     fn reveal_selects_full_playlist_or_its_folder() {
+        // Ожидаемое тоже нормализуется: на Windows `/export` получает букву диска (D-17).
+        let expect = |p: &str| Some(crate::library::path::normalize_path(Path::new(p)));
         let dir = Path::new("/export");
         let full = vec![
             "/export/Сет.m3u".to_owned(),
             "/export/Сет/1 Opening.m3u".to_owned(),
         ];
-        assert_eq!(
-            reveal_target(dir, &full),
-            Some(PathBuf::from("/export/Сет.m3u"))
-        );
+        assert_eq!(reveal_target(dir, &full), expect("/export/Сет.m3u"));
         let sections = vec!["/export/Сет/1 Opening.m3u".to_owned()];
-        assert_eq!(
-            reveal_target(dir, &sections),
-            Some(PathBuf::from("/export/Сет"))
-        );
+        assert_eq!(reveal_target(dir, &sections), expect("/export/Сет"));
         let bundle = vec!["/export/Сет - x1/Весь сет.m3u".to_owned()];
-        assert_eq!(
-            reveal_target(dir, &bundle),
-            Some(PathBuf::from("/export/Сет - x1"))
-        );
+        assert_eq!(reveal_target(dir, &bundle), expect("/export/Сет - x1"));
         assert_eq!(reveal_target(dir, &[]), None);
     }
 }
